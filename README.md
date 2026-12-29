@@ -1,0 +1,53 @@
+# Downshift
+
+Adaptive Windows GPU and workload tuner written in Rust with native Win32/WebView2 surfaces, universal display refresh-rate detection, ETW DXGI frame pacing telemetry, Dynamic Island status pill, crash-safe journaled NVML control, and signed-hash GitHub Releases OTA updates.
+
+## Highlights
+
+- **Universal hardware & display scaling:** Dynamically discovers each connected display's active resolution and refresh rate plus your NVIDIA GPU's native NVML power/clock bounds — no hardcoded GPU or monitor limits.
+- **Six normalized performance rungs (`R0`–`R5`):**
+  - `R0` Idle quiet (releases clock locks for P8 deep idle)
+  - `R1` Cool (desktop & media playback)
+  - `R2` Balanced, `R3` Efficiency, `R4` High (FPS-targeted adaptive stepping for Smooth and Heavy games)
+  - `R5` Unlocked (full default envelope; Competitive games unlock immediately to `R5` on entry and stay hands-off mid-match while respecting the thermal ceiling)
+- **Resilient ETW DXGI FPS tracking:** Uses dedicated real-time buffers (`128 KB × 32..128`), kernel Event ID filtering (`Present_Start` `42` & `PresentMPO_Start` `55`), delta-based loss recovery (`Lost → Warming → Qualified` after Alt+Tab bursts), a 16k-event ring buffer, and active swap-chain selection.
+- **Safety-first live NVML control:**
+  - Runs strictly read-only when unelevated, under `--read-only`, or in `--smoke`.
+  - Elevated runs unlock live control with a user-toggleable **Dry run** switch and a hard thermal ceiling (`Cool 72°C`, `Balanced 76°C`, `High 80°C`) that wins even over Manual mode.
+  - Crash recovery journal (`%LocalAppData%\Downshift\v3-journal.json`) verifies boot stamp, GPU UUID/PCI identity, and external-tuner ownership before restoring stock baselines.
+- **Built-in OTA updates (`Settings → About`):** Checks GitHub Releases (`zacariec/downshift`) over HTTPS via WinHTTP with strict host-allowlisted redirects, mandatory `SHA256SUMS.txt` + PE header verification, automatic GPU stock restoration before binary swap, rollback on error, and zero-prompt restart.
+
+## Quick start
+
+1. Download **`Downshift-win64.exe`** (and optionally `SHA256SUMS.txt`) from the [latest GitHub Release](https://github.com/zacariec/downshift/releases/latest).
+2. Run `Downshift-win64.exe` (rename to `Downshift.exe` if preferred).
+   - Standard user launch starts in safe **Read-only** mode so you can inspect telemetry and settings first.
+   - Use **Settings → Safety → Restart as admin** (or the tray menu) to enable live NVML control and ETW FPS monitoring.
+3. Open **Settings → About** at any time to check your version and install new releases with one click.
+
+## CLI flags
+
+| Flag | Behavior |
+| --- | --- |
+| `--dashboard` | Open directly to the Dashboard window |
+| `--read-only` | Start in strict read-only observe mode (zero NVML writes) |
+| `--smoke` | Run automated headless tray/WebView2/bitmap/sensor smoke check and exit |
+
+## Building from source (Windows)
+
+Requires Rust stable (`edition = "2024"`, MSVC toolchain) and Windows 10/11 with WebView2 Runtime.
+
+```powershell
+# Build release binary, run workspace tests, and execute read-only smoke test
+.\Build-v2.ps1 -Test
+
+# Or with Cargo directly
+cargo test --workspace
+cargo build --release --bin Downshift
+```
+
+Release binaries are written to `target\release\Downshift.exe`.
+
+## Automated releases
+
+Pushing a SemVer tag (`vX.Y.Z`) runs `.github/workflows/release.yml` on `windows-latest`, executes `cargo test --workspace` and `node --check ui/app.js`, compiles `Downshift.exe`, generates `Downshift-win64.exe` and `SHA256SUMS.txt`, and publishes the GitHub Release so existing installations receive the OTA update automatically.

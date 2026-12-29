@@ -1,0 +1,8 @@
+/target/
+/target-stage/
+/dist/
+*.old
+*.part
+*.pdb
+.DS_Store
+Thumbs.db

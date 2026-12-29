@@ -1,0 +1,1113 @@
+use ps_core::{
+    derive_rungs, load_journal, load_v3_config, save_journal, save_v3_config,
+    suggest_tier_from_refresh, v3_config_path, v3_journal_path, AccentColor, AdaptiveGovernor,
+    AdapterIdentity, AiMode, AntiFlapRatchet, ControlMode, DeviceCapabilities, DisplayInfo,
+    FileStore, ForegroundContext, FpsQuality, GameSessionKey, GlassMaterial, GpuVendor,
+    IslandBehavior, IslandPlacement, JournalCoordinator, JournalOpKind, JournalOpStatus, NoWriter,
+    Observation, PciBusId, PendingOperation, PowerValuesMw, RecoveryJournal, ResolvedGameTier,
+    RollbackStatus, RungIntent, SignalQuality, ThemeMode, ThermalPreset, V3Config, V3ThermalGuard,
+    WorkloadClassifier, WorkloadKind, WriteGate,
+};
+use std::collections::BTreeMap;
+use std::fs;
+use std::io;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use uuid::Uuid;
+
+struct TempDir {
+    path: PathBuf,
+}
+
+impl TempDir {
+    fn new(tag: &str) -> Self {
+        let p = std::env::temp_dir().join(format!(
+            "Downshift.v3.Tests.{tag}.{}",
+            Uuid::new_v4().simple()
+        ));
+        fs::create_dir_all(&p).unwrap();
+        Self { path: p }
+    }
+
+    fn store(&self) -> FileStore {
+        FileStore::new(self.path.join("data"), self.path.join("Config.wtf"), vec![])
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+fn rtx_5090_caps() -> DeviceCapabilities {
+    DeviceCapabilities {
+        vendor: GpuVendor::Nvidia,
+        name: "NVIDIA GeForce RTX 5090".into(),
+        uuid: "GPU-5090-UUID".into(),
+        index: 0,
+        pci_bus: Some(PciBusId {
+            domain: 0,
+            bus: 1,
+            device: 0,
+            function: 0,
+        }),
+        min_power_mw: Some(400_000),
+        default_power_mw: Some(600_000),
+        max_power_mw: Some(600_000),
+        current_power_limit_mw: Some(600_000),
+        min_clock_mhz: Some(210),
+        max_clock_mhz: Some(3090),
+        vram_total_mb: Some(32607),
+        can_query_temp: true,
+        can_query_power: true,
+        can_query_clock: true,
+        can_query_util: true,
+        can_query_pstate: true,
+        can_set_power_limit: false,
+        can_lock_clocks: false,
+        ..Default::default()
+    }
+}
+
+fn quiet_obs(now_ms: u64, user_idle_secs: u64) -> Observation {
+    Observation {
+        now_ms,
+        gpu_uuid: Some("GPU-5090-UUID".into()),
+        gpu_temp_c: Some(40.0),
+        gpu_temp_quality: SignalQuality::Fresh,
+        gpu_util_pct: Some(2.0),
+        nvml_quality: SignalQuality::Fresh,
+        cpu_total_pct: Some(3.0),
+        cpu_top_core_pct: Some(8.0),
+        user_idle_secs: Some(user_idle_secs),
+        fg_3d_pct: Some(1.0),
+        total_3d_pct: Some(2.0),
+        fg_compute_pct: Some(0.0),
+        total_compute_pct: Some(0.0),
+        video_decode_pct: Some(0.0),
+        video_encode_pct: Some(0.0),
+        pdh_quality: SignalQuality::Fresh,
+        fps_quality: FpsQuality::Unavailable,
+        ..Default::default()
+    }
+}
+
+fn game_obs(
+    now_ms: u64,
+    exe: &str,
+    hz_num: u32,
+    hz_den: u32,
+    gpu_util: f64,
+    fps_p50: f64,
+    fps_low: f64,
+    temp_c: f64,
+) -> Observation {
+    Observation {
+        now_ms,
+        gpu_uuid: Some("GPU-5090-UUID".into()),
+        gpu_temp_c: Some(temp_c),
+        gpu_temp_quality: SignalQuality::Fresh,
+        gpu_util_pct: Some(gpu_util),
+        nvml_quality: SignalQuality::Fresh,
+        cpu_total_pct: Some(35.0),
+        cpu_top_core_pct: Some(80.0),
+        user_idle_secs: Some(0),
+        fg_3d_pct: Some(gpu_util),
+        total_3d_pct: Some(gpu_util),
+        fg_compute_pct: Some(0.0),
+        total_compute_pct: Some(0.0),
+        video_decode_pct: Some(0.0),
+        video_encode_pct: Some(0.0),
+        pdh_quality: SignalQuality::Fresh,
+        fps_p50: Some(fps_p50),
+        fps_low_p99: Some(fps_low),
+        fps_interval_count: 400,
+        fps_window_ms: 6_000,
+        fps_quality: FpsQuality::Qualified,
+        foreground: ForegroundContext {
+            pid: Some(4242),
+            process_start_time_100ns: Some(999_001),
+            exe: Some(exe.into()),
+            is_fullscreen_candidate: true,
+            display_id: Some("DISPLAY1".into()),
+            refresh_num: Some(hz_num),
+            refresh_den: Some(hz_den),
+            ..Default::default()
+        },
+        active_display: Some(DisplayInfo {
+            id: "DISPLAY1".into(),
+            name: "Display 1".into(),
+            primary: true,
+            width: 3840,
+            height: 2160,
+            refresh_num: hz_num,
+            refresh_den: hz_den,
+            dpi: 144,
+            rc_work: (0, 0, 3840, 2112),
+            rc_monitor: (0, 0, 3840, 2160),
+        }),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn normalized_rungs_exact_r3_rule_r0_release_and_dedup() {
+    let caps = rtx_5090_caps();
+    let rungs = derive_rungs(&caps);
+    assert!(matches!(rungs[0].intent, RungIntent::Release { .. }));
+    assert!(matches!(
+        rungs[3].intent,
+        RungIntent::Cap {
+            power_limit_mw: Some(430_000),
+            max_clock_mhz: Some(2160),
+        }
+    ));
+    assert!(matches!(
+        rungs[4].intent,
+        RungIntent::Cap {
+            power_limit_mw: Some(500_000),
+            max_clock_mhz: Some(2530),
+        }
+    ));
+    assert!(matches!(
+        rungs[5].intent,
+        RungIntent::Unlocked {
+            power_limit_mw: Some(600_000),
+        }
+    ));
+
+    // RTX 4070 example: 100..200 W, 2800 MHz -> R3 = 115 W (115_000 mW), 1960 MHz.
+    let mut rtx4070 = rtx_5090_caps();
+    rtx4070.min_power_mw = Some(100_000);
+    rtx4070.default_power_mw = Some(200_000);
+    rtx4070.max_power_mw = Some(220_000);
+    rtx4070.max_clock_mhz = Some(2800);
+    let r4070 = derive_rungs(&rtx4070);
+    assert!(matches!(
+        r4070[3].intent,
+        RungIntent::Cap {
+            power_limit_mw: Some(115_000),
+            max_clock_mhz: Some(1960),
+        }
+    ));
+
+    // Invalid power envelope -> power limits omitted (None), never fabricated.
+    let mut invalid = rtx_5090_caps();
+    invalid.min_power_mw = Some(500_000);
+    invalid.default_power_mw = Some(400_000);
+    assert!(!invalid.has_valid_power_envelope());
+    let inv_rungs = derive_rungs(&invalid);
+    assert!(matches!(
+        inv_rungs[3].intent,
+        RungIntent::Cap {
+            power_limit_mw: None,
+            ..
+        }
+    ));
+
+    // Collapsed duplicate rungs (e.g. fixed power, no clock cap) are deduplicated.
+    let mut collapsed = DeviceCapabilities {
+        min_power_mw: Some(150_000),
+        default_power_mw: Some(150_000),
+        max_power_mw: Some(150_000),
+        max_clock_mhz: None,
+        ..Default::default()
+    };
+    collapsed.vendor = GpuVendor::Nvidia;
+    let cr = derive_rungs(&collapsed);
+    assert!(cr[1].available);
+    assert!(!cr[2].available);
+    assert_eq!(cr[2].collapsed_into, Some(1));
+    assert!(!cr[3].available);
+    assert!(!cr[4].available);
+}
+
+#[test]
+fn v3_config_defaults_atomic_roundtrip_and_corrupt_fallback() {
+    let dir = TempDir::new("config");
+    let store = dir.store();
+    let cfg = V3Config::default();
+    assert_eq!(cfg.island_placement, IslandPlacement::BottomRight);
+    assert_eq!(cfg.island_behavior, IslandBehavior::Hover);
+    assert!(cfg.auto_hide_fullscreen);
+    assert!(cfg.living_presence);
+    assert!(!cfg.fullscreen_hotkey_enabled);
+    assert_eq!(cfg.fullscreen_hotkey_chord, "Ctrl + Shift + F9");
+    assert_eq!(cfg.accent, AccentColor::ArkeCopper);
+    assert_eq!(cfg.thermal_preset, ThermalPreset::Balanced76);
+    assert!(!cfg.dry_run, "Phase 4 fresh default config has dry_run = false");
+    assert!(V3Config::observe_only_default().dry_run, "observe_only_default must keep dry_run = true");
+    assert_eq!(cfg.idle_delay_secs, 120);
+    assert_eq!(cfg.theme, ThemeMode::System);
+    assert_eq!(cfg.glass, GlassMaterial::Acrylic);
+    assert_eq!(cfg.ai_mode, AiMode::Efficiency);
+
+    // Missing file returns V3Config::default() (dry_run = false).
+    let missing_path = dir.path.join("does-not-exist-v3-config.json");
+    let (missing_cfg, missing_warn) = load_v3_config(&missing_path);
+    assert!(missing_warn.is_none());
+    assert!(!missing_cfg.dry_run);
+
+    save_v3_config(&store, &cfg).unwrap();
+    let (loaded, warn) = load_v3_config(&v3_config_path(&store));
+    assert!(warn.is_none());
+    assert_eq!(loaded, cfg);
+
+    // Valid JSON omitting dryRun keeps safe serde default (dry_run = true).
+    let p = v3_config_path(&store);
+    fs::write(&p, r#"{"schemaVersion": 3}"#).unwrap();
+    let (omitted, omitted_warn) = load_v3_config(&p);
+    assert!(omitted_warn.is_none());
+    assert!(omitted.dry_run);
+
+    // Corrupt JSON -> observe-only defaults + clear warning.
+    fs::write(&p, "{not-valid-json").unwrap();
+    let (fallback, warn) = load_v3_config(&p);
+    assert!(fallback.dry_run);
+    assert!(warn.is_some());
+
+    // Unknown schema version -> observe-only defaults + clear warning.
+    fs::write(&p, r#"{"schemaVersion": 99, "dryRun": false}"#).unwrap();
+    let (fallback2, warn2) = load_v3_config(&p);
+    assert!(fallback2.dry_run);
+    assert!(warn2.unwrap().contains("schema version"));
+}
+
+#[test]
+fn no_writer_blocks_all_writes_in_phases_1_to_3() {
+    let dir = TempDir::new("nowriter");
+    let store = dir.store();
+    let adapter = AdapterIdentity {
+        uuid: "GPU-5090-UUID".into(),
+        pci_bus: Some(PciBusId {
+            domain: 0,
+            bus: 1,
+            device: 0,
+            function: 0,
+        }),
+        adapter_index: 0,
+        luid: None,
+    };
+    let baseline = PowerValuesMw {
+        power_limit_mw: Some(600_000),
+        min_clock_mhz: None,
+        max_clock_mhz: None,
+        clock_locked: false,
+    };
+    let journal = RecoveryJournal::new("owner".into(), 100, Some("570.0".into()), adapter.clone(), baseline);
+    let mut coord = JournalCoordinator::new(NoWriter, store, journal);
+    assert!(!coord.writer().can_write());
+    assert!(coord.apply_power_limit(&adapter, 430_000, 1_000, 1).is_err());
+    assert!(NoWriter.set_gpu_locked_clocks(&adapter, 210, 2160).is_err());
+    assert!(NoWriter.reset_gpu_locked_clocks(&adapter).is_err());
+}
+
+#[derive(Clone, Default)]
+struct MockWriteGate {
+    state: Arc<Mutex<PowerValuesMw>>,
+    writes: Arc<AtomicUsize>,
+    fail_next_write: Arc<AtomicBool>,
+    fail_next_clock_lock: Arc<AtomicBool>,
+    fail_next_reset: Arc<AtomicBool>,
+    stale_readback_after_write: Arc<AtomicBool>,
+    rounding_offset_mw: Arc<std::sync::atomic::AtomicI32>,
+}
+
+impl WriteGate for MockWriteGate {
+    fn can_write(&self) -> bool {
+        true
+    }
+    fn writer_name(&self) -> &'static str {
+        "MockWriteGate"
+    }
+    fn set_power_limit_mw(&self, _adapter: &AdapterIdentity, mw: u32) -> io::Result<()> {
+        self.writes.fetch_add(1, Ordering::SeqCst);
+        if self.fail_next_write.swap(false, Ordering::SeqCst) {
+            return Err(io::Error::new(io::ErrorKind::Other, "injected write failure"));
+        }
+        if !self.stale_readback_after_write.swap(false, Ordering::SeqCst) {
+            let offset = self.rounding_offset_mw.load(Ordering::SeqCst);
+            let actual = (mw as i64 + offset as i64).max(0) as u32;
+            self.state.lock().unwrap().power_limit_mw = Some(actual);
+        }
+        Ok(())
+    }
+    fn set_gpu_locked_clocks(
+        &self,
+        _adapter: &AdapterIdentity,
+        min_mhz: u32,
+        max_mhz: u32,
+    ) -> io::Result<()> {
+        self.writes.fetch_add(1, Ordering::SeqCst);
+        if self.fail_next_clock_lock.swap(false, Ordering::SeqCst) {
+            return Err(io::Error::new(io::ErrorKind::Other, "injected clock lock failure"));
+        }
+        let mut st = self.state.lock().unwrap();
+        st.min_clock_mhz = Some(min_mhz);
+        st.max_clock_mhz = Some(max_mhz);
+        st.clock_locked = true;
+        Ok(())
+    }
+    fn reset_gpu_locked_clocks(&self, _adapter: &AdapterIdentity) -> io::Result<()> {
+        self.writes.fetch_add(1, Ordering::SeqCst);
+        if self.fail_next_reset.swap(false, Ordering::SeqCst) {
+            return Err(io::Error::new(io::ErrorKind::Other, "injected reset failure"));
+        }
+        let mut st = self.state.lock().unwrap();
+        st.min_clock_mhz = None;
+        st.max_clock_mhz = None;
+        st.clock_locked = false;
+        Ok(())
+    }
+    fn read_back(&self, _adapter: &AdapterIdentity) -> io::Result<PowerValuesMw> {
+        Ok(self.state.lock().unwrap().clone())
+    }
+}
+
+#[test]
+fn journal_fault_injection_covers_all_recovery_invariants() {
+    let dir = TempDir::new("journal");
+    let store = dir.store();
+    let adapter = AdapterIdentity {
+        uuid: "GPU-A".into(),
+        pci_bus: Some(PciBusId {
+            domain: 0,
+            bus: 1,
+            device: 0,
+            function: 0,
+        }),
+        adapter_index: 0,
+        luid: Some((0, 0x100)),
+    };
+    let baseline = PowerValuesMw {
+        power_limit_mw: Some(600_000),
+        min_clock_mhz: None,
+        max_clock_mhz: None,
+        clock_locked: false,
+    };
+
+    // 1. Happy path preserves original baseline across multiple rung changes.
+    let writer = MockWriteGate {
+        state: Arc::new(Mutex::new(baseline.clone())),
+        ..Default::default()
+    };
+    let mut coord = JournalCoordinator::new(
+        writer.clone(),
+        store.clone(),
+        RecoveryJournal::new("ps-v3".into(), 777, Some("570.0".into()), adapter.clone(), baseline.clone()),
+    );
+    coord.apply_power_limit(&adapter, 430_000, 1000, 1).unwrap();
+    coord.apply_power_limit(&adapter, 500_000, 2000, 2).unwrap();
+    assert_eq!(coord.journal.baseline.power_limit_mw, Some(600_000));
+    assert_eq!(coord.journal.last_verified.power_limit_mw, Some(500_000));
+
+    // 2. Late manual request with stale generation is rejected without touching writer.
+    let before = writer.writes.load(Ordering::SeqCst);
+    assert!(coord.apply_power_limit(&adapter, 400_000, 2500, 1).is_err());
+    assert_eq!(writer.writes.load(Ordering::SeqCst), before);
+
+    // 3. Write failure records Failed status.
+    writer.fail_next_write.store(true, Ordering::SeqCst);
+    assert!(coord.apply_power_limit(&adapter, 400_000, 3000, 3).is_err());
+    assert!(matches!(coord.journal.rollback_status, RollbackStatus::Failed { .. }));
+
+    // 4. Stale verification mismatch records Ambiguous / Failed.
+    writer.stale_readback_after_write.store(true, Ordering::SeqCst);
+    assert!(coord.apply_power_limit(&adapter, 400_000, 4000, 4).is_err());
+    assert_eq!(
+        coord.journal.pending.as_ref().unwrap().status,
+        JournalOpStatus::Ambiguous
+    );
+
+    // 5. Adapter UUID mismatch blocks recovery (never rolls back by index!).
+    let mut wrong_gpu = adapter.clone();
+    wrong_gpu.uuid = "GPU-B".into();
+    assert!(matches!(
+        coord.recover(777, &wrong_gpu),
+        RollbackStatus::BlockedIdentityMismatch { .. }
+    ));
+
+    // 6. Reboot mismatch blocks blind replay.
+    assert!(matches!(
+        coord.recover(888, &adapter),
+        RollbackStatus::BlockedReboot { .. }
+    ));
+
+    // 7. Competing external tuner change blocks recovery.
+    writer.state.lock().unwrap().power_limit_mw = Some(555_000);
+    assert!(matches!(
+        coord.recover(777, &adapter),
+        RollbackStatus::BlockedExternalOwner { .. }
+    ));
+
+    // 8. Failed restore surfaces Failed status.
+    writer.state.lock().unwrap().power_limit_mw = Some(500_000);
+    writer.state.lock().unwrap().clock_locked = true;
+    writer.fail_next_reset.store(true, Ordering::SeqCst);
+    coord.journal.external_change_detected = false;
+    coord.journal.pending = Some(PendingOperation {
+        op_id: "op".into(),
+        kind: JournalOpKind::SetClockLock,
+        requested: writer.state.lock().unwrap().clone(),
+        started_at_ms: 5000,
+        status: JournalOpStatus::Dispatched,
+    });
+    assert!(matches!(
+        coord.recover(777, &adapter),
+        RollbackStatus::Failed { .. }
+    ));
+
+    // 9. Valid recovery after crash post-dispatch restores baseline even if adapter index changed.
+    let mut reindexed = adapter.clone();
+    reindexed.adapter_index = 2;
+    assert_eq!(coord.recover(777, &reindexed), RollbackStatus::Restored);
+    assert_eq!(*writer.state.lock().unwrap(), baseline);
+
+    // 10. Save/load roundtrip and corrupt journal detection.
+    save_journal(&store, &coord.journal).unwrap();
+    let loaded = load_journal(&v3_journal_path(&store)).unwrap().unwrap();
+    assert_eq!(loaded.baseline, baseline);
+    fs::write(v3_journal_path(&store), "corrupt").unwrap();
+    assert!(load_journal(&v3_journal_path(&store)).is_err());
+}
+
+#[test]
+fn counterexample_330hz_competitive_is_observational_and_uncertain_headroom() {
+    let caps = rtx_5090_caps();
+    let rungs = derive_rungs(&caps);
+    let mut cfg = V3Config::default();
+    cfg.game_fps_caps.insert("cs2.exe".into(), 240.0);
+    let mut clf = WorkloadClassifier::new(120);
+    let mut gov = AdaptiveGovernor::new(true);
+    let mut thermal = V3ThermalGuard::new(ThermalPreset::Balanced76);
+
+    // Enter Competitive game on 330 Hz display (55% GPU, 238 FPS near declared 240 cap).
+    let _ = clf.step(&game_obs(0, "cs2.exe", 330, 1, 55.0, 238.0, 210.0, 62.0), &cfg.game_tiers);
+    let w = clf.step(&game_obs(3_500, "cs2.exe", 330, 1, 55.0, 238.0, 210.0, 62.0), &cfg.game_tiers);
+    assert_eq!(w.observed_kind, WorkloadKind::Game);
+    assert_eq!(w.suggested_game_tier, Some(ResolvedGameTier::Competitive));
+
+    let d1 = gov.evaluate(
+        &game_obs(3_500, "cs2.exe", 330, 1, 55.0, 238.0, 210.0, 62.0),
+        &w,
+        &cfg,
+        &rungs,
+        &mut thermal,
+        None,
+    );
+    assert!(d1.is_dry_run);
+    assert!(d1.cpu_bottleneck_uncertain);
+    assert_eq!(
+        d1.proposed_rung, 5,
+        "Competitive must unlock to R5 (never stay stuck at R1/R2 or force R3)!"
+    );
+    assert_eq!(d1.effective_rung, 5);
+    assert!(d1.reason.contains("Competitive unlocked (R5)"));
+
+    // Even after 60s at varying FPS & load, Competitive stays locked at R5 with no mid-match downshifts.
+    let d2 = gov.evaluate(
+        &game_obs(65_000, "cs2.exe", 330, 1, 95.0, 180.0, 140.0, 68.0),
+        &w,
+        &cfg,
+        &rungs,
+        &mut thermal,
+        Some(5),
+    );
+    assert_eq!(d2.proposed_rung, 5);
+    assert_eq!(d2.effective_rung, 5);
+
+    let d3 = gov.evaluate(
+        &game_obs(95_000, "cs2.exe", 330, 1, 88.0, 420.0, 310.0, 66.0),
+        &w,
+        &cfg,
+        &rungs,
+        &mut thermal,
+        Some(5),
+    );
+    assert_eq!(d3.proposed_rung, 5);
+    assert_eq!(d3.effective_rung, 5);
+}
+
+#[test]
+fn competitive_unlocks_from_desktop_r1_and_respects_thermal_clamp() {
+    let caps = rtx_5090_caps();
+    let rungs = derive_rungs(&caps);
+    let cfg = V3Config::default();
+    let mut clf = WorkloadClassifier::new(120);
+    let mut gov = AdaptiveGovernor::new(false);
+    let mut thermal = V3ThermalGuard::new(ThermalPreset::Balanced76);
+
+    // Start on Desktop -> R1 (50% clock cap).
+    let w_desk = clf.step(&quiet_obs(0, 0), &cfg.game_tiers);
+    assert_eq!(w_desk.observed_kind, WorkloadKind::Desktop);
+    let d_desk = gov.evaluate(&quiet_obs(0, 0), &w_desk, &cfg, &rungs, &mut thermal, Some(1));
+    assert_eq!(d_desk.effective_rung, 1);
+
+    // Enter Competitive CS2 on 330 Hz -> immediately unlocks to R5 (never stuck at R1!).
+    let _ = clf.step(&game_obs(1_000, "cs2.exe", 330, 1, 65.0, 300.0, 220.0, 62.0), &cfg.game_tiers);
+    let w_cs2 = clf.step(&game_obs(4_500, "cs2.exe", 330, 1, 65.0, 300.0, 220.0, 62.0), &cfg.game_tiers);
+    assert_eq!(w_cs2.observed_kind, WorkloadKind::Game);
+    assert_eq!(w_cs2.suggested_game_tier, Some(ResolvedGameTier::Competitive));
+
+    let d_enter = gov.evaluate(
+        &game_obs(4_500, "cs2.exe", 330, 1, 65.0, 300.0, 220.0, 62.0),
+        &w_cs2,
+        &cfg,
+        &rungs,
+        &mut thermal,
+        Some(1),
+    );
+    assert_eq!(d_enter.proposed_rung, 5);
+    assert_eq!(d_enter.effective_rung, 5);
+    assert!(!d_enter.is_clamped);
+    assert!(d_enter.cpu_bottleneck_uncertain);
+
+    // Stays at R5 across 60s of varying FPS/GPU load.
+    let d_mid = gov.evaluate(
+        &game_obs(64_500, "cs2.exe", 330, 1, 92.0, 480.0, 320.0, 68.0),
+        &w_cs2,
+        &cfg,
+        &rungs,
+        &mut thermal,
+        Some(5),
+    );
+    assert_eq!(d_mid.effective_rung, 5);
+
+    // Thermal ceiling still wins safely when temperature exceeds the preset limit (Balanced76 -> 80°C).
+    let d_hot = gov.evaluate(
+        &game_obs(66_000, "cs2.exe", 330, 1, 96.0, 420.0, 290.0, 81.0),
+        &w_cs2,
+        &cfg,
+        &rungs,
+        &mut thermal,
+        Some(5),
+    );
+    assert!(d_hot.is_clamped);
+    assert!(d_hot.effective_rung < 5, "Thermal clamp must reduce Competitive R5");
+    assert_eq!(d_hot.ceiling_rung, Some(d_hot.effective_rung));
+}
+
+#[test]
+fn counterexample_media_60fps_excluded_and_60_to_99_9_hz_tentative_smooth() {
+    assert_eq!(suggest_tier_from_refresh(Some(60.0)), (Some(ResolvedGameTier::Smooth), true));
+    assert_eq!(suggest_tier_from_refresh(Some(75.0)), (Some(ResolvedGameTier::Smooth), true));
+    assert_eq!(suggest_tier_from_refresh(Some(90.0)), (Some(ResolvedGameTier::Smooth), true));
+    assert_eq!(suggest_tier_from_refresh(Some(99.9)), (Some(ResolvedGameTier::Smooth), true));
+    assert_eq!(suggest_tier_from_refresh(Some(165.0)), (Some(ResolvedGameTier::Smooth), false));
+    assert_eq!(suggest_tier_from_refresh(Some(330.0)), (Some(ResolvedGameTier::Competitive), false));
+    assert_eq!(suggest_tier_from_refresh(None), (None, false));
+
+    let mut clf = WorkloadClassifier::new(120);
+    let tiers = BTreeMap::new();
+    let mut media_obs = game_obs(0, "vlc.exe", 60, 1, 10.0, 60.0, 59.0, 42.0);
+    media_obs.video_decode_pct = Some(30.0);
+    let _ = clf.step(&media_obs, &tiers);
+    media_obs.now_ms = 4_000;
+    let w = clf.step(&media_obs, &tiers);
+    assert_eq!(w.observed_kind, WorkloadKind::Media);
+    assert!(w.is_media_excluded);
+
+    // Non-excluded game on 99.9 Hz display -> tentative Smooth, NOT auto-promoted Heavy.
+    let mut g_clf = WorkloadClassifier::new(120);
+    let _ = g_clf.step(&game_obs(0, "indie.exe", 999, 10, 65.0, 90.0, 75.0, 58.0), &tiers);
+    let gw = g_clf.step(&game_obs(3_500, "indie.exe", 999, 10, 65.0, 90.0, 75.0, 58.0), &tiers);
+    assert_eq!(gw.observed_kind, WorkloadKind::Game);
+    assert_eq!(gw.suggested_game_tier, Some(ResolvedGameTier::Smooth));
+    assert!(gw.tier_tentative);
+}
+
+#[test]
+fn counterexample_59_94_menu_freeze_and_missing_fps_no_downshift() {
+    let caps = rtx_5090_caps();
+    let rungs = derive_rungs(&caps);
+    let cfg = V3Config::default();
+    let mut clf = WorkloadClassifier::new(120);
+    let mut gov = AdaptiveGovernor::new(true);
+    let mut thermal = V3ThermalGuard::new(ThermalPreset::Balanced76);
+
+    let _ = clf.step(&game_obs(0, "rpg.exe", 165, 1, 45.0, 59.94, 59.5, 55.0), &cfg.game_tiers);
+    let w = clf.step(&game_obs(3_500, "rpg.exe", 165, 1, 45.0, 59.94, 59.5, 55.0), &cfg.game_tiers);
+    let d_freeze = gov.evaluate(
+        &game_obs(3_500, "rpg.exe", 165, 1, 45.0, 59.94, 59.5, 55.0),
+        &w,
+        &cfg,
+        &rungs,
+        &mut thermal,
+        None,
+    );
+    assert!(d_freeze.is_frozen);
+
+    // Missing FPS fallback MUST NEVER downshift, and freeze overrides it at 30% GPU.
+    let mut missing = game_obs(5_000, "rpg.exe", 165, 1, 30.0, 0.0, 0.0, 55.0);
+    missing.fps_quality = FpsQuality::Unavailable;
+    missing.fps_p50 = None;
+    missing.fps_low_p99 = None;
+    let d_miss_freeze = gov.evaluate(&missing, &w, &cfg, &rungs, &mut thermal, None);
+    assert!(d_miss_freeze.is_frozen);
+    assert_eq!(d_miss_freeze.proposed_rung, d_freeze.proposed_rung);
+
+    // High GPU with missing FPS stays advisory only (no step-down / mutation).
+    missing.now_ms = 40_000;
+    missing.gpu_util_pct = Some(60.0);
+    let d_miss = gov.evaluate(&missing, &w, &cfg, &rungs, &mut thermal, None);
+    assert_eq!(d_miss.proposed_rung, d_freeze.proposed_rung);
+}
+
+#[test]
+fn counterexample_single_continuous_120s_idle_clock_and_safe_desktop_residual() {
+    let mut clf = WorkloadClassifier::new(120);
+    let tiers = BTreeMap::new();
+
+    let w0 = clf.step(&quiet_obs(0, 0), &tiers);
+    assert_eq!(w0.observed_kind, WorkloadKind::Desktop);
+
+    // At exactly 120s continuous quiet (NOT 360s!), enters Idle.
+    let w1 = clf.step(&quiet_obs(30_000, 30), &tiers);
+    assert_eq!(w1.observed_kind, WorkloadKind::Desktop);
+    let w2 = clf.step(&quiet_obs(60_000, 60), &tiers);
+    assert_eq!(w2.observed_kind, WorkloadKind::Desktop);
+    let w3 = clf.step(&quiet_obs(90_000, 90), &tiers);
+    assert_eq!(w3.observed_kind, WorkloadKind::Desktop);
+    let w4 = clf.step(&quiet_obs(120_000, 120), &tiers);
+    assert_eq!(w4.observed_kind, WorkloadKind::Idle);
+
+    // CPU 12% wakes safely to Desktop (no dead gap!).
+    let mut cpu12 = quiet_obs(122_000, 122);
+    cpu12.cpu_total_pct = Some(12.0);
+    let w_cpu = clf.step(&cpu12, &tiers);
+    assert_eq!(w_cpu.observed_kind, WorkloadKind::Desktop);
+
+    // Encode 12% also keeps Desktop and resets quiet clock.
+    let mut enc12 = quiet_obs(124_000, 124);
+    enc12.video_encode_pct = Some(12.0);
+    let w_enc = clf.step(&enc12, &tiers);
+    assert_eq!(w_enc.observed_kind, WorkloadKind::Desktop);
+    assert!(w_enc.quiet_since_ms.is_none());
+
+    // Duplicate timestamp never advances timers.
+    let before = clf.step(&quiet_obs(125_000, 125), &tiers);
+    let dup = clf.step(&quiet_obs(125_000, 125), &tiers);
+    assert_eq!(before, dup);
+}
+
+#[test]
+fn counterexample_manual_alt_tab_grace_shared_gpu_and_preemption() {
+    let mut clf = WorkloadClassifier::new(120);
+    let tiers = BTreeMap::new();
+
+    // Start Media, then drop evidence (entering 10s exit hold), then preempt with Game!
+    let mut media = quiet_obs(0, 0);
+    media.video_decode_pct = Some(40.0);
+    let _ = clf.step(&media, &tiers);
+    media.now_ms = 3_500;
+    assert_eq!(clf.step(&media, &tiers).observed_kind, WorkloadKind::Media);
+
+    // Media drops -> in exit hold.
+    let mut idle_like = quiet_obs(5_000, 0);
+    assert_eq!(clf.step(&idle_like, &tiers).observed_kind, WorkloadKind::Media);
+
+    // Game preempts Media exit hold after 3s enter dwell.
+    let _ = clf.step(&game_obs(6_000, "wow.exe", 165, 1, 70.0, 130.0, 100.0, 62.0), &tiers);
+    let wg = clf.step(&game_obs(9_500, "wow.exe", 165, 1, 70.0, 130.0, 100.0, 62.0), &tiers);
+    assert_eq!(wg.observed_kind, WorkloadKind::Game);
+
+    // Alt+Tab keeps session context for 8s grace!
+    idle_like.now_ms = 11_000;
+    let w_grace = clf.step(&idle_like, &tiers);
+    assert_eq!(w_grace.observed_kind, WorkloadKind::Game);
+    assert!(w_grace.in_focus_grace);
+
+    // After 8s grace expires, exits Game cleanly.
+    idle_like.now_ms = 19_500;
+    let w_exit = clf.step(&idle_like, &tiers);
+    assert_eq!(w_exit.observed_kind, WorkloadKind::Desktop);
+    assert!(!w_exit.in_focus_grace);
+
+    // Manual mode never hides GameActive & shared_gpu_busy holds rung.
+    let caps = rtx_5090_caps();
+    let rungs = derive_rungs(&caps);
+    let cfg = V3Config::default();
+    let mut gov = AdaptiveGovernor::new(true);
+    let mut thermal = V3ThermalGuard::new(ThermalPreset::Balanced76);
+    gov.set_control_mode(ControlMode::Manual);
+    gov.select_manual_rung(3);
+    let dm = gov.evaluate(&game_obs(20_000, "wow.exe", 165, 1, 70.0, 130.0, 100.0, 62.0), &wg, &cfg, &rungs, &mut thermal, None);
+    assert_eq!(dm.observed_workload, WorkloadKind::Game);
+    assert_eq!(dm.control_mode, ControlMode::Manual);
+    assert_eq!(dm.effective_rung, 3);
+
+    gov.set_control_mode(ControlMode::Auto);
+    let mut shared = game_obs(22_000, "wow.exe", 165, 1, 95.0, 90.0, 70.0, 62.0);
+    shared.shared_gpu_busy = true;
+    let ds = gov.evaluate(&shared, &wg, &cfg, &rungs, &mut thermal, None);
+    assert!(ds.reason.contains("Shared GPU"));
+}
+
+#[test]
+fn counterexample_anti_flap_4th_reversal_latches_higher_adjacent_rung() {
+    let mut ratchet = AntiFlapRatchet::default();
+    let key = GameSessionKey {
+        pid: 100,
+        process_start_time_100ns: 12345,
+        gpu_uuid: "GPU-5090-UUID".into(),
+    };
+    ratchet.bind_session(Some(&key));
+
+    // Hold (no-op) does not count.
+    ratchet.record_committed_auto_step(1_000, 2, 2);
+    assert_eq!(ratchet.reversal_count(1_000), 0);
+
+    // Up (2->3), Down (3->2) [rev 1], Up (2->3) [rev 2], Down (3->2) [rev 3], Up (2->3) [rev 4 -> LATCH at 3!]
+    ratchet.record_committed_auto_step(10_000, 2, 3);
+    ratchet.record_committed_auto_step(20_000, 3, 2);
+    assert_eq!(ratchet.reversal_count(20_000), 1);
+    assert_eq!(ratchet.latched_rung(), None);
+
+    ratchet.record_committed_auto_step(30_000, 2, 3);
+    assert_eq!(ratchet.reversal_count(30_000), 2);
+    ratchet.record_committed_auto_step(40_000, 3, 2);
+    assert_eq!(ratchet.reversal_count(40_000), 3);
+    assert_eq!(ratchet.latched_rung(), None);
+
+    ratchet.record_committed_auto_step(50_000, 2, 3);
+    assert_eq!(ratchet.reversal_count(50_000), 4);
+    assert_eq!(ratchet.latched_rung(), Some(3));
+
+    // Session exit clears latch.
+    ratchet.bind_session(None);
+    assert_eq!(ratchet.latched_rung(), None);
+}
+
+#[test]
+fn counterexample_thermal_ceiling_wins_over_manual_stale_temp_and_r0_release() {
+    let caps = rtx_5090_caps();
+    let rungs = derive_rungs(&caps);
+    let mut thermal = V3ThermalGuard::new(ThermalPreset::Balanced76);
+
+    // Hit 80°C -> ceiling R2 active.
+    let mut hot = quiet_obs(1_000, 0);
+    hot.gpu_temp_c = Some(80.0);
+    thermal.update(&hot);
+    assert_eq!(thermal.active_ceiling_rung(), Some(2));
+
+    // Manual R5 is clamped to R2!
+    let c_manual = thermal.constrain(5, 1_500, &rungs, 5);
+    assert_eq!(c_manual.rung, 2);
+    assert!(c_manual.clamped_by_thermal);
+
+    // R0 Release is BLOCKED under active thermal ceiling (holds at R2!).
+    let c_release = thermal.constrain(0, 2_000, &rungs, 2);
+    assert_eq!(c_release.rung, 2);
+    assert!(c_release.thermal_blocked_release);
+
+    // Stale/missing temperature preserves ceiling and blocks raises/releases.
+    let mut stale = quiet_obs(20_000, 0);
+    stale.gpu_temp_c = None;
+    stale.gpu_temp_quality = SignalQuality::Stale;
+    thermal.update(&stale);
+    assert!(thermal.is_stale_or_missing());
+    let c_stale = thermal.constrain(5, 20_000, &rungs, 2);
+    assert_eq!(c_stale.rung, 2);
+    assert!(c_stale.protection_unavailable);
+    assert_eq!(thermal.peak_temp_c(), Some(80.0));
+}
+
+#[test]
+fn phase4_apply_rung_all_transitions_tolerance_and_restore_baseline() {
+    let dir = TempDir::new("phase4_apply_rung");
+    let store = dir.store();
+    let caps = rtx_5090_caps();
+    let rungs = derive_rungs(&caps);
+    let adapter = AdapterIdentity {
+        uuid: "GPU-5090-UUID".into(),
+        pci_bus: Some(PciBusId {
+            domain: 0,
+            bus: 1,
+            device: 0,
+            function: 0,
+        }),
+        adapter_index: 0,
+        luid: Some((0, 0x200)),
+    };
+    let baseline = PowerValuesMw {
+        power_limit_mw: Some(600_000),
+        min_clock_mhz: None,
+        max_clock_mhz: None,
+        clock_locked: false,
+    };
+
+    let writer = MockWriteGate {
+        state: Arc::new(Mutex::new(baseline.clone())),
+        ..Default::default()
+    };
+    let mut coord = JournalCoordinator::new(
+        writer.clone(),
+        store.clone(),
+        RecoveryJournal::new("ps-v3".into(), 900, Some("572.0".into()), adapter.clone(), baseline.clone()),
+    );
+
+    // 1. Apply R1..R4 (Cap)
+    coord.apply_rung(&adapter, &rungs[1], 1_000, 1).unwrap();
+    assert_eq!(coord.journal.last_verified.power_limit_mw, Some(400_000));
+    assert!(coord.journal.last_verified.clock_locked);
+    assert_eq!(coord.journal.last_verified.max_clock_mhz, Some(1550));
+
+    coord.apply_rung(&adapter, &rungs[2], 2_000, 2).unwrap();
+    assert_eq!(coord.journal.last_verified.max_clock_mhz, Some(1850));
+
+    coord.apply_rung(&adapter, &rungs[3], 3_000, 3).unwrap();
+    assert_eq!(coord.journal.last_verified.power_limit_mw, Some(430_000));
+    assert_eq!(coord.journal.last_verified.max_clock_mhz, Some(2160));
+
+    coord.apply_rung(&adapter, &rungs[4], 4_000, 4).unwrap();
+    assert_eq!(coord.journal.last_verified.power_limit_mw, Some(500_000));
+    assert_eq!(coord.journal.last_verified.max_clock_mhz, Some(2530));
+    assert_eq!(coord.journal.baseline, baseline, "Original baseline preserved across all caps");
+
+    // 2. Apply R0 (Release) -> unlocks clocks, keeps power clamped <= baseline
+    coord.apply_rung(&adapter, &rungs[0], 5_000, 5).unwrap();
+    assert!(!coord.journal.last_verified.clock_locked);
+    assert_eq!(coord.journal.last_verified.max_clock_mhz, None);
+    assert_eq!(coord.journal.last_verified.power_limit_mw, Some(400_000));
+
+    // 3. Apply R5 (Unlocked) -> unlocks clocks, restores default baseline power
+    coord.apply_rung(&adapter, &rungs[5], 6_000, 6).unwrap();
+    assert!(!coord.journal.last_verified.clock_locked);
+    assert_eq!(coord.journal.last_verified.power_limit_mw, Some(600_000));
+
+    // 4. Driver 1 W rounding tolerance passes (+950 mW)
+    writer.rounding_offset_mw.store(950, Ordering::SeqCst);
+    coord.apply_rung(&adapter, &rungs[3], 7_000, 7).unwrap();
+    assert_eq!(coord.journal.last_verified.power_limit_mw, Some(430_950));
+    assert!(coord.journal.last_verified.clock_locked);
+
+    // 5. > 1 W mismatch fails as Ambiguous
+    writer.rounding_offset_mw.store(2_500, Ordering::SeqCst);
+    let err = coord.apply_rung(&adapter, &rungs[4], 8_000, 8);
+    assert!(err.is_err());
+    assert_eq!(
+        coord.journal.pending.as_ref().unwrap().status,
+        JournalOpStatus::Ambiguous
+    );
+
+    // Reset offset and restore baseline cleanly
+    writer.rounding_offset_mw.store(0, Ordering::SeqCst);
+    let clean_writer = MockWriteGate {
+        state: Arc::new(Mutex::new(PowerValuesMw {
+            power_limit_mw: Some(500_000),
+            min_clock_mhz: Some(0),
+            max_clock_mhz: Some(2530),
+            clock_locked: true,
+        })),
+        ..Default::default()
+    };
+    let mut clean_journal =
+        RecoveryJournal::new("ps-v3".into(), 900, Some("572.0".into()), adapter.clone(), baseline.clone());
+    clean_journal.last_verified = clean_writer.state.lock().unwrap().clone();
+    let mut clean_coord = JournalCoordinator::new(clean_writer.clone(), store.clone(), clean_journal);
+    assert_eq!(clean_coord.restore_baseline(&adapter), RollbackStatus::Restored);
+    assert_eq!(*clean_writer.state.lock().unwrap(), baseline);
+    assert_eq!(clean_coord.journal.last_verified, baseline);
+    assert!(clean_coord.journal.pending.is_none());
+
+    // 6. Rung exceeding baseline power limit is clamped <= baseline
+    let mut over_rung = rungs[5].clone();
+    over_rung.intent = RungIntent::Unlocked {
+        power_limit_mw: Some(750_000),
+    };
+    clean_coord.apply_rung(&adapter, &over_rung, 9_000, 1).unwrap();
+    assert_eq!(clean_writer.state.lock().unwrap().power_limit_mw, Some(600_000));
+}
+
+#[test]
+fn phase4_clock_lock_failure_rolls_back_power_and_preserves_baseline() {
+    let dir = TempDir::new("phase4_clk_fail");
+    let store = dir.store();
+    let rungs = derive_rungs(&rtx_5090_caps());
+    let adapter = AdapterIdentity {
+        uuid: "GPU-5090-UUID".into(),
+        pci_bus: Some(PciBusId {
+            domain: 0,
+            bus: 1,
+            device: 0,
+            function: 0,
+        }),
+        adapter_index: 0,
+        luid: None,
+    };
+    let baseline = PowerValuesMw {
+        power_limit_mw: Some(600_000),
+        min_clock_mhz: None,
+        max_clock_mhz: None,
+        clock_locked: false,
+    };
+    let writer = MockWriteGate {
+        state: Arc::new(Mutex::new(baseline.clone())),
+        ..Default::default()
+    };
+    writer.fail_next_clock_lock.store(true, Ordering::SeqCst);
+
+    let mut coord = JournalCoordinator::new(
+        writer.clone(),
+        store,
+        RecoveryJournal::new("ps-v3".into(), 901, Some("572.0".into()), adapter.clone(), baseline.clone()),
+    );
+    let res = coord.apply_rung(&adapter, &rungs[3], 1_000, 1);
+    assert!(res.is_err());
+    // Power limit must have been rolled back to 600_000 mW and baseline preserved.
+    assert_eq!(writer.state.lock().unwrap().power_limit_mw, Some(600_000));
+    assert!(!writer.state.lock().unwrap().clock_locked);
+    assert_eq!(coord.journal.baseline, baseline);
+    assert_eq!(
+        coord.journal.pending.as_ref().unwrap().status,
+        JournalOpStatus::Failed
+    );
+}
+
+#[test]
+fn phase4_crash_prepared_and_dispatched_recover_and_external_owner_blocks() {
+    let dir = TempDir::new("phase4_crash_rec");
+    let store = dir.store();
+    let rungs = derive_rungs(&rtx_5090_caps());
+    let adapter = AdapterIdentity {
+        uuid: "GPU-5090-UUID".into(),
+        pci_bus: Some(PciBusId {
+            domain: 0,
+            bus: 1,
+            device: 0,
+            function: 0,
+        }),
+        adapter_index: 0,
+        luid: None,
+    };
+    let baseline = PowerValuesMw {
+        power_limit_mw: Some(600_000),
+        min_clock_mhz: None,
+        max_clock_mhz: None,
+        clock_locked: false,
+    };
+
+    // Crash after Prepared (hardware untouched yet, still at baseline).
+    let w_prep = MockWriteGate {
+        state: Arc::new(Mutex::new(baseline.clone())),
+        ..Default::default()
+    };
+    let mut j_prep = RecoveryJournal::new("ps-v3".into(), 500, None, adapter.clone(), baseline.clone());
+    j_prep.pending = Some(PendingOperation {
+        op_id: "prep-1".into(),
+        kind: JournalOpKind::SetClockLock,
+        requested: PowerValuesMw {
+            power_limit_mw: Some(430_000),
+            min_clock_mhz: Some(0),
+            max_clock_mhz: Some(2160),
+            clock_locked: true,
+        },
+        started_at_ms: 1000,
+        status: JournalOpStatus::Prepared,
+    });
+    let mut c_prep = JournalCoordinator::new(w_prep.clone(), store.clone(), j_prep);
+    assert_eq!(c_prep.recover(500, &adapter), RollbackStatus::Restored);
+    assert_eq!(*w_prep.state.lock().unwrap(), baseline);
+
+    // Crash after Dispatched (hardware mutated to 430 W + locked clock, NVML doesn't report lock state).
+    let w_disp = MockWriteGate {
+        state: Arc::new(Mutex::new(PowerValuesMw {
+            power_limit_mw: Some(430_000),
+            min_clock_mhz: None,
+            max_clock_mhz: None,
+            clock_locked: false, // simulates NVML lacking locked-clock readback!
+        })),
+        ..Default::default()
+    };
+    let mut j_disp = RecoveryJournal::new("ps-v3".into(), 500, None, adapter.clone(), baseline.clone());
+    j_disp.pending = Some(PendingOperation {
+        op_id: "disp-1".into(),
+        kind: JournalOpKind::SetClockLock,
+        requested: PowerValuesMw {
+            power_limit_mw: Some(430_000),
+            min_clock_mhz: Some(0),
+            max_clock_mhz: Some(2160),
+            clock_locked: true,
+        },
+        started_at_ms: 2000,
+        status: JournalOpStatus::Dispatched,
+    });
+    let mut c_disp = JournalCoordinator::new(w_disp.clone(), store.clone(), j_disp);
+    assert_eq!(c_disp.recover(500, &adapter), RollbackStatus::Restored);
+    assert_eq!(*w_disp.state.lock().unwrap(), baseline);
+    assert!(w_disp.writes.load(Ordering::SeqCst) >= 2, "Must reset clocks and restore power");
+
+    // Reboot mismatch -> BlockedReboot
+    assert!(matches!(
+        c_disp.recover(999, &adapter),
+        RollbackStatus::BlockedReboot { .. }
+    ));
+
+    // Adapter PCI mismatch -> BlockedIdentityMismatch
+    let mut wrong_pci = adapter.clone();
+    wrong_pci.pci_bus = Some(PciBusId {
+        domain: 0,
+        bus: 2,
+        device: 0,
+        function: 0,
+    });
+    assert!(matches!(
+        c_disp.recover(500, &wrong_pci),
+        RollbackStatus::BlockedIdentityMismatch { .. }
+    ));
+
+    // External tuner change (> 1 W) before apply_rung -> BlockedExternalOwner
+    let w_ext = MockWriteGate {
+        state: Arc::new(Mutex::new(PowerValuesMw {
+            power_limit_mw: Some(540_000),
+            min_clock_mhz: None,
+            max_clock_mhz: None,
+            clock_locked: false,
+        })),
+        ..Default::default()
+    };
+    let mut c_ext = JournalCoordinator::new(
+        w_ext.clone(),
+        store.clone(),
+        RecoveryJournal::new("ps-v3".into(), 500, None, adapter.clone(), baseline.clone()),
+    );
+    let err = c_ext.apply_rung(&adapter, &rungs[2], 3_000, 1);
+    assert!(err.is_err());
+    assert!(c_ext.journal.external_change_detected);
+    assert!(matches!(
+        c_ext.journal.rollback_status,
+        RollbackStatus::BlockedExternalOwner { .. }
+    ));
+    assert_eq!(w_ext.writes.load(Ordering::SeqCst), 0);
+
+    // NoWriter never dispatches under apply_rung
+    let mut c_no = JournalCoordinator::new(
+        NoWriter,
+        store,
+        RecoveryJournal::new("ps-v3".into(), 500, None, adapter.clone(), baseline),
+    );
+    assert!(c_no.apply_rung(&adapter, &rungs[3], 1_000, 1).is_err());
+}
+
+#[test]
+fn phase4_dry_run_governor_and_no_writer_never_write() {
+    let caps = rtx_5090_caps();
+    let rungs = derive_rungs(&caps);
+    let mut cfg = V3Config::default();
+    cfg.dry_run = true;
+    let mut clf = WorkloadClassifier::new(120);
+    let mut gov = AdaptiveGovernor::new(false);
+    let mut thermal = V3ThermalGuard::new(ThermalPreset::Balanced76);
+
+    let obs = quiet_obs(1_000, 0);
+    let wl = clf.step(&obs, &cfg.game_tiers);
+    let d_dry = gov.evaluate(&obs, &wl, &cfg, &rungs, &mut thermal, None);
+    assert!(d_dry.is_dry_run);
+
+    // Toggling dry_run off enables live decisions when unlocked.
+    cfg.dry_run = false;
+    let d_live = gov.evaluate(&obs, &wl, &cfg, &rungs, &mut thermal, None);
+    assert!(!d_live.is_dry_run);
+}
