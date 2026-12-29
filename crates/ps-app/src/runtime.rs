@@ -8,6 +8,7 @@
 //! - Toggling `Dry run` ON restores stock baseline immediately; clean exit calls `shutdown_restore()`.
 //! - Preserves v1/v2 data files untouched; writes exclusively to `v3-config.json` and `v3-journal.json`.
 
+use crate::diagnostics::{self, DiagnosticBundle, DiagnosticsRecorder};
 use crate::ipc::{
     UiAbout, UiCapabilities, UiDecisionRow, UiDisplayRow, UiGameRuleRow, UiNotice, UiRungItem,
     UiRungState, UiSettings, UiTelemetry, UiWorkload, V3UiCommand, V3UiSnapshot,
@@ -74,6 +75,7 @@ struct RuntimeState {
     last_summary_seq: u64,
     displays: Vec<DisplayInfo>,
     recent_decisions: VecDeque<DecisionLogEntry>,
+    diagnostics: DiagnosticsRecorder,
     last_logged_key: Option<(WorkloadKind, u8, bool)>,
     fullscreen_hotkey_error: Option<String>,
     hotkey_registered_label: Option<String>,
@@ -351,6 +353,7 @@ impl AppRuntime {
                 last_summary_seq: 1,
                 displays,
                 recent_decisions: VecDeque::with_capacity(MAX_RECENT_DECISIONS),
+                diagnostics: DiagnosticsRecorder::new(),
                 last_logged_key: None,
                 fullscreen_hotkey_error: None,
                 hotkey_registered_label: None,
@@ -1051,6 +1054,7 @@ impl AppRuntime {
             }
         };
 
+        let mut learned_cfg_to_save: Option<V3Config> = None;
         {
             let mut st = self.inner.lock().unwrap();
 
@@ -1224,6 +1228,19 @@ impl AppRuntime {
                 verified_rung,
             );
 
+            // Persist newly learned gear when calibration settles (live, non-readonly only).
+            if let Some((ref exe, rung)) = decision.learned_rung_update {
+                if !self.read_only_flag
+                    && !st.config.dry_run
+                    && st.config.learned_game_rungs.get(exe).copied() != Some(rung)
+                {
+                    st.config.learned_game_rungs.insert(exe.clone(), rung);
+                    learned_cfg_to_save = Some(st.config.clone());
+                }
+            }
+
+            st.diagnostics.record(&obs, &wl, &decision);
+
             // Track up to 4 meaningful decision changes (no spam on identical samples).
             let key = (
                 wl.observed_kind,
@@ -1260,6 +1277,10 @@ impl AppRuntime {
                 });
                 st.notice_expires = Some(Instant::now() + Duration::from_secs(5));
             }
+        }
+
+        if let Some(cfg) = learned_cfg_to_save {
+            let _ = save_v3_config(&self.store, &cfg);
         }
 
         if !is_manual_refresh {
@@ -1445,8 +1466,22 @@ impl AppRuntime {
                 } else {
                     None
                 },
+                learned_rung: st.config.lookup_learned_rung(exe),
             })
             .collect();
+
+        // Include games with learned gears even when no manual tier override is set.
+        for (exe, &rung) in &st.config.learned_game_rungs {
+            if (2..=5).contains(&rung) && !game_rules.iter().any(|r| r.exe.eq_ignore_ascii_case(exe)) {
+                game_rules.push(UiGameRuleRow {
+                    id: format!("learned-{exe}"),
+                    exe: exe.clone(),
+                    tier: GameTier::Auto,
+                    hint: None,
+                    learned_rung: Some(rung),
+                });
+            }
+        }
 
         // Include active foreground game inline so the user can tag it directly from Rules.
         if st.last_workload.observed_kind == WorkloadKind::Game {
@@ -1455,6 +1490,7 @@ impl AppRuntime {
                     .iter()
                     .any(|r| r.exe.eq_ignore_ascii_case(&fg_exe))
                 {
+                    let learned = st.config.lookup_learned_rung(&fg_exe);
                     game_rules.insert(
                         0,
                         UiGameRuleRow {
@@ -1466,6 +1502,7 @@ impl AppRuntime {
                             } else {
                                 None
                             },
+                            learned_rung: learned,
                         },
                     );
                 }
@@ -1525,6 +1562,9 @@ impl AppRuntime {
                 is_dry_run,
                 is_clamped: st.last_decision.is_clamped,
                 is_stabilized: st.last_decision.is_stabilized,
+                phase: st.last_decision.phase,
+                phase_label: st.last_decision.phase_label.clone(),
+                target_fps: st.last_decision.target_fps,
                 reason: st.last_decision.reason.clone(),
                 dry_run_line: st.last_decision.dry_run_line.clone(),
                 rungs: rungs_ui,
@@ -1704,6 +1744,19 @@ impl AppRuntime {
                         } else {
                             st.config.game_tiers.insert(key, tier);
                         }
+                        if !self.read_only_flag {
+                            to_save = Some(st.config.clone());
+                        }
+                    }
+                }
+                V3UiCommand::ResetLearnedRung { exe } => {
+                    let key = exe.trim().to_ascii_lowercase();
+                    if !key.is_empty() && st.config.learned_game_rungs.remove(&key).is_some() {
+                        st.notice = Some(UiNotice {
+                            text: format!("Reset learned gear for {key}."),
+                            warn: false,
+                        });
+                        st.notice_expires = Some(Instant::now() + Duration::from_secs(6));
                         if !self.read_only_flag {
                             to_save = Some(st.config.clone());
                         }
@@ -1931,6 +1984,8 @@ impl AppRuntime {
                 | V3UiCommand::RelaunchElevated
                 | V3UiCommand::InstallUpdate
                 | V3UiCommand::OpenExternalUrl { .. }
+                | V3UiCommand::ReportIssueWithLogs
+                | V3UiCommand::ExportDiagnostics
                 | V3UiCommand::SetFullscreenHotkey { .. }
                 | V3UiCommand::ClearFullscreenHotkey
                 | V3UiCommand::OpenDashboard { .. }
@@ -1952,6 +2007,24 @@ impl AppRuntime {
 
         (self.notify_ui)();
         (theme_changed, island_changed)
+    }
+
+    pub fn build_diagnostics_bundle(&self) -> DiagnosticBundle {
+        let st = self.inner.lock().unwrap();
+        let admin_status = if self.elevated { "Yes" } else { "No" };
+        st.diagnostics.build_bundle(
+            &st.caps,
+            &st.displays,
+            &st.config,
+            admin_status,
+            &st.nvml_status,
+            &st.etw_status,
+            &st.pdh_status,
+        )
+    }
+
+    pub fn diagnostics_dir(&self) -> std::path::PathBuf {
+        diagnostics::diagnostics_dir(&self.store)
     }
 
     pub fn resolved_glass(&self) -> GlassMaterial {
@@ -2003,6 +2076,8 @@ fn build_island_summary(
         is_dry_run: decision.is_dry_run,
         is_clamped: decision.is_clamped,
         is_stabilized: decision.is_stabilized,
+        phase: decision.phase,
+        phase_label: decision.phase_label.clone(),
         metric_text,
         stale,
         reason: decision.reason.clone(),

@@ -2,11 +2,11 @@ use ps_core::{
     derive_rungs, load_journal, load_v3_config, save_journal, save_v3_config,
     suggest_tier_from_refresh, v3_config_path, v3_journal_path, AccentColor, AdaptiveGovernor,
     AdapterIdentity, AiMode, AntiFlapRatchet, ControlMode, DeviceCapabilities, DisplayInfo,
-    FileStore, ForegroundContext, FpsQuality, GameSessionKey, GlassMaterial, GpuVendor,
-    IslandBehavior, IslandPlacement, JournalCoordinator, JournalOpKind, JournalOpStatus, NoWriter,
-    Observation, PciBusId, PendingOperation, PowerValuesMw, RecoveryJournal, ResolvedGameTier,
-    RollbackStatus, RungIntent, SignalQuality, ThemeMode, ThermalPreset, V3Config, V3ThermalGuard,
-    WorkloadClassifier, WorkloadKind, WriteGate,
+    FileStore, ForegroundContext, FpsQuality, GameSessionKey, GameTier, GlassMaterial,
+    GovernorPhase, GpuVendor, IslandBehavior, IslandPlacement, JournalCoordinator, JournalOpKind,
+    JournalOpStatus, NoWriter, Observation, PciBusId, PendingOperation, PowerValuesMw,
+    RecoveryJournal, ResolvedGameTier, RollbackStatus, RungIntent, SignalQuality, ThemeMode,
+    ThermalPreset, V3Config, V3ThermalGuard, WorkloadClassifier, WorkloadKind, WriteGate,
 };
 use std::collections::BTreeMap;
 use std::fs;
@@ -474,7 +474,7 @@ fn journal_fault_injection_covers_all_recovery_invariants() {
 }
 
 #[test]
-fn counterexample_330hz_competitive_is_observational_and_uncertain_headroom() {
+fn counterexample_330hz_auto_uses_smart_smooth_and_explicit_competitive_locks_r5() {
     let caps = rtx_5090_caps();
     let rungs = derive_rungs(&caps);
     let mut cfg = V3Config::default();
@@ -483,14 +483,16 @@ fn counterexample_330hz_competitive_is_observational_and_uncertain_headroom() {
     let mut gov = AdaptiveGovernor::new(true);
     let mut thermal = V3ThermalGuard::new(ThermalPreset::Balanced76);
 
-    // Enter Competitive game on 330 Hz display (55% GPU, 238 FPS near declared 240 cap).
+    // 1. In Auto mode on 330 Hz, CS2 classifies as Smooth (no auto-Competitive!).
     let _ = clf.step(&game_obs(0, "cs2.exe", 330, 1, 55.0, 238.0, 210.0, 62.0), &cfg.game_tiers);
-    let w = clf.step(&game_obs(3_500, "cs2.exe", 330, 1, 55.0, 238.0, 210.0, 62.0), &cfg.game_tiers);
+    let w = clf.step(&game_obs(1_500, "cs2.exe", 330, 1, 55.0, 238.0, 210.0, 62.0), &cfg.game_tiers);
     assert_eq!(w.observed_kind, WorkloadKind::Game);
-    assert_eq!(w.suggested_game_tier, Some(ResolvedGameTier::Competitive));
+    assert_eq!(w.suggested_game_tier, Some(ResolvedGameTier::Smooth));
+    assert!(!w.tier_tentative);
 
+    // Unknown game enters immediately at R4 (Calibrating), never stuck at R1!
     let d1 = gov.evaluate(
-        &game_obs(3_500, "cs2.exe", 330, 1, 55.0, 238.0, 210.0, 62.0),
+        &game_obs(1_500, "cs2.exe", 330, 1, 55.0, 238.0, 210.0, 62.0),
         &w,
         &cfg,
         &rungs,
@@ -498,43 +500,36 @@ fn counterexample_330hz_competitive_is_observational_and_uncertain_headroom() {
         None,
     );
     assert!(d1.is_dry_run);
-    assert!(d1.cpu_bottleneck_uncertain);
-    assert_eq!(
-        d1.proposed_rung, 5,
-        "Competitive must unlock to R5 (never stay stuck at R1/R2 or force R3)!"
-    );
-    assert_eq!(d1.effective_rung, 5);
-    assert!(d1.reason.contains("Competitive unlocked (R5)"));
+    assert_eq!(d1.proposed_rung, 4);
+    assert_eq!(d1.effective_rung, 4);
+    assert_eq!(d1.phase, GovernorPhase::Calibrating);
+    assert_eq!(d1.phase_label, "Calibrating");
+    assert!((d1.target_fps.unwrap() - 0.95 * 240.0).abs() < 0.01);
 
-    // Even after 60s at varying FPS & load, Competitive stays locked at R5 with no mid-match downshifts.
-    let d2 = gov.evaluate(
-        &game_obs(65_000, "cs2.exe", 330, 1, 95.0, 180.0, 140.0, 68.0),
-        &w,
+    // 2. Explicit user Competitive override still locks R5 hands-off during match.
+    cfg.game_tiers.insert("cs2.exe".into(), GameTier::Competitive);
+    let w_comp = clf.step(&game_obs(2_500, "cs2.exe", 330, 1, 55.0, 238.0, 210.0, 62.0), &cfg.game_tiers);
+    assert_eq!(w_comp.suggested_game_tier, Some(ResolvedGameTier::Competitive));
+    let d_comp = gov.evaluate(
+        &game_obs(2_500, "cs2.exe", 330, 1, 55.0, 238.0, 210.0, 62.0),
+        &w_comp,
         &cfg,
         &rungs,
         &mut thermal,
-        Some(5),
+        None,
     );
-    assert_eq!(d2.proposed_rung, 5);
-    assert_eq!(d2.effective_rung, 5);
-
-    let d3 = gov.evaluate(
-        &game_obs(95_000, "cs2.exe", 330, 1, 88.0, 420.0, 310.0, 66.0),
-        &w,
-        &cfg,
-        &rungs,
-        &mut thermal,
-        Some(5),
-    );
-    assert_eq!(d3.proposed_rung, 5);
-    assert_eq!(d3.effective_rung, 5);
+    assert_eq!(d_comp.proposed_rung, 5);
+    assert_eq!(d_comp.effective_rung, 5);
+    assert_eq!(d_comp.phase, GovernorPhase::Locked);
+    assert!(d_comp.reason.contains("Competitive locked (R5)"));
 }
 
 #[test]
 fn competitive_unlocks_from_desktop_r1_and_respects_thermal_clamp() {
     let caps = rtx_5090_caps();
     let rungs = derive_rungs(&caps);
-    let cfg = V3Config::default();
+    let mut cfg = V3Config::default();
+    cfg.game_tiers.insert("cs2.exe".into(), GameTier::Competitive);
     let mut clf = WorkloadClassifier::new(120);
     let mut gov = AdaptiveGovernor::new(false);
     let mut thermal = V3ThermalGuard::new(ThermalPreset::Balanced76);
@@ -545,14 +540,14 @@ fn competitive_unlocks_from_desktop_r1_and_respects_thermal_clamp() {
     let d_desk = gov.evaluate(&quiet_obs(0, 0), &w_desk, &cfg, &rungs, &mut thermal, Some(1));
     assert_eq!(d_desk.effective_rung, 1);
 
-    // Enter Competitive CS2 on 330 Hz -> immediately unlocks to R5 (never stuck at R1!).
+    // Enter explicitly tagged Competitive CS2 on 330 Hz -> immediately unlocks to R5!
     let _ = clf.step(&game_obs(1_000, "cs2.exe", 330, 1, 65.0, 300.0, 220.0, 62.0), &cfg.game_tiers);
-    let w_cs2 = clf.step(&game_obs(4_500, "cs2.exe", 330, 1, 65.0, 300.0, 220.0, 62.0), &cfg.game_tiers);
+    let w_cs2 = clf.step(&game_obs(2_500, "cs2.exe", 330, 1, 65.0, 300.0, 220.0, 62.0), &cfg.game_tiers);
     assert_eq!(w_cs2.observed_kind, WorkloadKind::Game);
     assert_eq!(w_cs2.suggested_game_tier, Some(ResolvedGameTier::Competitive));
 
     let d_enter = gov.evaluate(
-        &game_obs(4_500, "cs2.exe", 330, 1, 65.0, 300.0, 220.0, 62.0),
+        &game_obs(2_500, "cs2.exe", 330, 1, 65.0, 300.0, 220.0, 62.0),
         &w_cs2,
         &cfg,
         &rungs,
@@ -561,8 +556,8 @@ fn competitive_unlocks_from_desktop_r1_and_respects_thermal_clamp() {
     );
     assert_eq!(d_enter.proposed_rung, 5);
     assert_eq!(d_enter.effective_rung, 5);
+    assert_eq!(d_enter.phase, GovernorPhase::Locked);
     assert!(!d_enter.is_clamped);
-    assert!(d_enter.cpu_bottleneck_uncertain);
 
     // Stays at R5 across 60s of varying FPS/GPU load.
     let d_mid = gov.evaluate(
@@ -585,6 +580,7 @@ fn competitive_unlocks_from_desktop_r1_and_respects_thermal_clamp() {
         Some(5),
     );
     assert!(d_hot.is_clamped);
+    assert_eq!(d_hot.phase, GovernorPhase::ThermalLimit);
     assert!(d_hot.effective_rung < 5, "Thermal clamp must reduce Competitive R5");
     assert_eq!(d_hot.ceiling_rung, Some(d_hot.effective_rung));
 }
@@ -596,7 +592,8 @@ fn counterexample_media_60fps_excluded_and_60_to_99_9_hz_tentative_smooth() {
     assert_eq!(suggest_tier_from_refresh(Some(90.0)), (Some(ResolvedGameTier::Smooth), true));
     assert_eq!(suggest_tier_from_refresh(Some(99.9)), (Some(ResolvedGameTier::Smooth), true));
     assert_eq!(suggest_tier_from_refresh(Some(165.0)), (Some(ResolvedGameTier::Smooth), false));
-    assert_eq!(suggest_tier_from_refresh(Some(330.0)), (Some(ResolvedGameTier::Competitive), false));
+    assert_eq!(suggest_tier_from_refresh(Some(240.0)), (Some(ResolvedGameTier::Smooth), false));
+    assert_eq!(suggest_tier_from_refresh(Some(330.0)), (Some(ResolvedGameTier::Smooth), false));
     assert_eq!(suggest_tier_from_refresh(None), (None, false));
 
     let mut clf = WorkloadClassifier::new(120);
@@ -612,7 +609,7 @@ fn counterexample_media_60fps_excluded_and_60_to_99_9_hz_tentative_smooth() {
     // Non-excluded game on 99.9 Hz display -> tentative Smooth, NOT auto-promoted Heavy.
     let mut g_clf = WorkloadClassifier::new(120);
     let _ = g_clf.step(&game_obs(0, "indie.exe", 999, 10, 65.0, 90.0, 75.0, 58.0), &tiers);
-    let gw = g_clf.step(&game_obs(3_500, "indie.exe", 999, 10, 65.0, 90.0, 75.0, 58.0), &tiers);
+    let gw = g_clf.step(&game_obs(1_500, "indie.exe", 999, 10, 65.0, 90.0, 75.0, 58.0), &tiers);
     assert_eq!(gw.observed_kind, WorkloadKind::Game);
     assert_eq!(gw.suggested_game_tier, Some(ResolvedGameTier::Smooth));
     assert!(gw.tier_tentative);
@@ -1110,4 +1107,212 @@ fn phase4_dry_run_governor_and_no_writer_never_write() {
     cfg.dry_run = false;
     let d_live = gov.evaluate(&obs, &wl, &cfg, &rungs, &mut thermal, None);
     assert!(!d_live.is_dry_run);
+}
+
+#[test]
+fn v33_smart_transmission_inverse_redline_bounce_back_and_learned_rungs() {
+    let caps = rtx_5090_caps();
+    let rungs = derive_rungs(&caps);
+    let mut cfg = V3Config::default();
+    let mut clf = WorkloadClassifier::new(120);
+    let mut gov = AdaptiveGovernor::new(false);
+    let mut thermal = V3ThermalGuard::new(ThermalPreset::Balanced76);
+
+    // Start at Desktop R1.
+    let wd = clf.step(&quiet_obs(0, 0), &cfg.game_tiers);
+    let dd = gov.evaluate(&quiet_obs(0, 0), &wd, &cfg, &rungs, &mut thermal, Some(1));
+    assert_eq!(dd.effective_rung, 1);
+
+    // Enter new game on 330 Hz at 220 FPS, 49% GPU, 221 W -> snaps immediately to R4 (Calibrating).
+    let mut g_start = game_obs(1_000, "cs2.exe", 330, 1, 49.0, 220.0, 195.0, 58.0);
+    g_start.gpu_power_mw = Some(221_000);
+    let _ = clf.step(&g_start, &cfg.game_tiers);
+    g_start.now_ms = 2_200;
+    let wg = clf.step(&g_start, &cfg.game_tiers);
+    assert_eq!(wg.observed_kind, WorkloadKind::Game);
+    assert_eq!(wg.suggested_game_tier, Some(ResolvedGameTier::Smooth));
+
+    let d_enter = gov.evaluate(&g_start, &wg, &cfg, &rungs, &mut thermal, Some(1));
+    assert_eq!(d_enter.effective_rung, 4);
+    assert_eq!(d_enter.phase, GovernorPhase::Calibrating);
+
+    // Case B (CPU-bound excess power at R4): stays steady for 10s calibrating confirm -> steps down to R3!
+    let mut g_hold = g_start.clone();
+    g_hold.now_ms = 5_000;
+    let d_wait = gov.evaluate(&g_hold, &wg, &cfg, &rungs, &mut thermal, Some(4));
+    assert_eq!(d_wait.effective_rung, 4);
+    assert_eq!(d_wait.phase, GovernorPhase::Downshifting);
+
+    g_hold.now_ms = 12_500;
+    let d_down = gov.evaluate(&g_hold, &wg, &cfg, &rungs, &mut thermal, Some(4));
+    assert_eq!(d_down.effective_rung, 3, "Inverse redline Case B should step R4 -> R3");
+    assert!(d_down.reason.contains("221 W"));
+
+    // Bounce-back guard: FPS drops >6% (220 -> 198 = -10%) within 10s -> bounces back to R4 and learns R4!
+    let mut g_drop = g_start.clone();
+    g_drop.now_ms = 15_000;
+    g_drop.fps_p50 = Some(198.0);
+    g_drop.fps_low_p99 = Some(170.0);
+    let d_bounce = gov.evaluate(&g_drop, &wg, &cfg, &rungs, &mut thermal, Some(3));
+    assert_eq!(d_bounce.effective_rung, 4);
+    assert_eq!(d_bounce.phase, GovernorPhase::Upshifting);
+    assert_eq!(d_bounce.learned_rung_update, Some(("cs2.exe".into(), 4)));
+
+    // Re-entering a game with learned gear R3 snaps directly to R3 in Cruising phase!
+    cfg.learned_game_rungs.insert("cs2.exe".into(), 3);
+    assert_eq!(cfg.lookup_learned_rung("CS2.EXE"), Some(3));
+    let mut gov2 = AdaptiveGovernor::new(false);
+    let d_learned = gov2.evaluate(&g_start, &wg, &cfg, &rungs, &mut thermal, Some(1));
+    assert_eq!(d_learned.effective_rung, 3);
+    assert_eq!(d_learned.phase, GovernorPhase::Cruising);
+
+    // Invalid learned rung values outside 2..=5 are ignored.
+    cfg.learned_game_rungs.insert("bad.exe".into(), 1);
+    assert_eq!(cfg.lookup_learned_rung("bad.exe"), None);
+}
+
+#[test]
+fn v33_inverse_redline_case_a_and_calibration_completion() {
+    let caps = rtx_5090_caps();
+    let rungs = derive_rungs(&caps);
+    let cfg = V3Config::default();
+    let mut clf = WorkloadClassifier::new(120);
+    let mut gov = AdaptiveGovernor::new(false);
+    let mut thermal = V3ThermalGuard::new(ThermalPreset::Balanced76);
+
+    // Game hitting 165 Hz ceiling with headroom (165 FPS p50, 150 low, 72% GPU, 240 W).
+    let mut g = game_obs(0, "hades2.exe", 165, 1, 72.0, 165.0, 150.0, 56.0);
+    g.gpu_power_mw = Some(240_000);
+    let _ = clf.step(&g, &cfg.game_tiers);
+    g.now_ms = 1_200;
+    let wg = clf.step(&g, &cfg.game_tiers);
+    let d0 = gov.evaluate(&g, &wg, &cfg, &rungs, &mut thermal, Some(1));
+    assert_eq!(d0.effective_rung, 4);
+    assert_eq!(d0.phase, GovernorPhase::Calibrating);
+
+    // Step down R4 -> R3 after 10s calibrating confirm.
+    g.now_ms = 11_500;
+    let d1 = gov.evaluate(&g, &wg, &cfg, &rungs, &mut thermal, Some(4));
+    assert_eq!(d1.effective_rung, 3);
+
+    // Step down R3 -> R2 after another 10s confirm (11_500 starts timer at next tick).
+    g.now_ms = 12_000;
+    let _ = gov.evaluate(&g, &wg, &cfg, &rungs, &mut thermal, Some(3));
+    g.now_ms = 22_500;
+    let d2 = gov.evaluate(&g, &wg, &cfg, &rungs, &mut thermal, Some(3));
+    assert_eq!(d2.effective_rung, 2);
+
+    // After settling >= 10s at gear floor R2 (>= 15s session), exits calibrating -> Cruising & learns R2!
+    g.now_ms = 33_000;
+    let d3 = gov.evaluate(&g, &wg, &cfg, &rungs, &mut thermal, Some(2));
+    assert_eq!(d3.effective_rung, 2);
+    assert_eq!(d3.phase, GovernorPhase::Cruising);
+    assert_eq!(d3.learned_rung_update, Some(("hades2.exe".into(), 2)));
+}
+
+#[test]
+fn v33_alt_tab_focus_grace_recovery_and_stretched_windowed_detection() {
+    let mut clf = WorkloadClassifier::new(120);
+    let tiers = BTreeMap::new();
+
+    // Windowed / stretched game (is_fullscreen_candidate = false) detected via fg_3d >= 35%!
+    let mut stretched = game_obs(0, "cs2.exe", 330, 1, 45.0, 0.0, 0.0, 58.0);
+    stretched.foreground.is_fullscreen_candidate = false;
+    stretched.fps_quality = FpsQuality::Unavailable;
+    stretched.fps_p50 = None;
+    let _ = clf.step(&stretched, &tiers);
+    stretched.now_ms = 1_100;
+    let w_in = clf.step(&stretched, &tiers);
+    assert_eq!(w_in.observed_kind, WorkloadKind::Game);
+
+    // Alt+Tab out -> enters focus grace.
+    let mut alt_tab = quiet_obs(2_000, 0);
+    let w_grace = clf.step(&alt_tab, &tiers);
+    assert_eq!(w_grace.observed_kind, WorkloadKind::Game);
+    assert!(w_grace.in_focus_grace);
+
+    // Return to cs2.exe BEFORE load/FPS refreshes on that exact tick -> immediately clears grace!
+    let mut returned_no_load = game_obs(3_000, "cs2.exe", 330, 1, 5.0, 0.0, 0.0, 55.0);
+    returned_no_load.fps_quality = FpsQuality::Unavailable;
+    returned_no_load.fps_p50 = None;
+    returned_no_load.fg_3d_pct = Some(2.0);
+    let w_back = clf.step(&returned_no_load, &tiers);
+    assert_eq!(w_back.observed_kind, WorkloadKind::Game);
+    assert!(!w_back.in_focus_grace);
+    assert!(w_back.focus_lost_since_ms.is_none());
+
+    // Let grace expire completely (> 8s away), then return to SAME running game process -> 0 ms re-entry!
+    alt_tab.now_ms = 4_000;
+    let _ = clf.step(&alt_tab, &tiers);
+    alt_tab.now_ms = 12_500;
+    assert_eq!(clf.step(&alt_tab, &tiers).observed_kind, WorkloadKind::Desktop);
+
+    stretched.now_ms = 13_000;
+    let w_reenter = clf.step(&stretched, &tiers);
+    assert_eq!(w_reenter.observed_kind, WorkloadKind::Game, "Same running game process should re-enter in 0 ms");
+}
+
+#[test]
+fn v33_missing_fps_and_freeze_at_entry_never_trap_at_r1() {
+    let caps = rtx_5090_caps();
+    let rungs = derive_rungs(&caps);
+    let cfg = V3Config::default();
+    let mut clf = WorkloadClassifier::new(120);
+    let mut gov = AdaptiveGovernor::new(false);
+    let mut thermal = V3ThermalGuard::new(ThermalPreset::Balanced76);
+
+    // Desktop R1 first.
+    let wd = clf.step(&quiet_obs(0, 0), &cfg.game_tiers);
+    let dd = gov.evaluate(&quiet_obs(0, 0), &wd, &cfg, &rungs, &mut thermal, Some(1));
+    assert_eq!(dd.effective_rung, 1);
+
+    // Enter game while FPS is Warming and GPU load is low (20% menu screen).
+    let mut menu = game_obs(1_000, "eldenring.exe", 165, 1, 20.0, 0.0, 0.0, 50.0);
+    menu.fps_quality = FpsQuality::Warming;
+    menu.fps_p50 = None;
+    let _ = clf.step(&menu, &cfg.game_tiers);
+    menu.now_ms = 2_200;
+    let wg = clf.step(&menu, &cfg.game_tiers);
+    assert_eq!(wg.observed_kind, WorkloadKind::Game);
+
+    let d_menu = gov.evaluate(&menu, &wg, &cfg, &rungs, &mut thermal, Some(1));
+    assert_eq!(d_menu.effective_rung, 4, "Must hold initial game rung R4 even when frozen/warming!");
+    assert_eq!(d_menu.phase, GovernorPhase::Calibrating);
+    assert!(d_menu.is_frozen);
+    assert!(d_menu.learned_rung_update.is_none());
+}
+
+#[test]
+fn v33_upshift_gate_60pct_and_2500ms_confirm() {
+    let caps = rtx_5090_caps();
+    let rungs = derive_rungs(&caps);
+    let mut cfg = V3Config::default();
+    cfg.learned_game_rungs.insert("cyberpunk.exe".into(), 2);
+    let mut clf = WorkloadClassifier::new(120);
+    let mut gov = AdaptiveGovernor::new(false);
+    let mut thermal = V3ThermalGuard::new(ThermalPreset::Balanced76);
+
+    // Enter learned R2 game at 65% GPU (above new 60% gate, below old 80% gate!) and low FPS.
+    let mut g = game_obs(0, "cyberpunk.exe", 165, 1, 65.0, 110.0, 90.0, 62.0);
+    let _ = clf.step(&g, &cfg.game_tiers);
+    g.now_ms = 1_100;
+    let wg = clf.step(&g, &cfg.game_tiers);
+    let d0 = gov.evaluate(&g, &wg, &cfg, &rungs, &mut thermal, Some(2));
+    assert_eq!(d0.effective_rung, 2);
+    assert_eq!(d0.phase, GovernorPhase::Upshifting);
+
+    // After 2500 ms confirm -> upshifts R2 -> R3!
+    g.now_ms = 3_700;
+    let d1 = gov.evaluate(&g, &wg, &cfg, &rungs, &mut thermal, Some(2));
+    assert_eq!(d1.effective_rung, 3);
+}
+
+#[test]
+fn v33_config_backward_compat_without_learned_game_rungs() {
+    let dir = TempDir::new("v33_compat");
+    let p = dir.path.join("v3-config.json");
+    fs::write(&p, r#"{"schemaVersion": 3, "dryRun": false}"#).unwrap();
+    let (cfg, warn) = load_v3_config(&p);
+    assert!(warn.is_none());
+    assert!(cfg.learned_game_rungs.is_empty());
 }

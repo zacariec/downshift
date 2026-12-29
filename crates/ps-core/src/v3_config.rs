@@ -89,6 +89,8 @@ pub struct V3Config {
     pub game_tiers: BTreeMap<String, GameTier>,
     #[serde(default)]
     pub game_fps_caps: BTreeMap<String, f64>,
+    #[serde(default)]
+    pub learned_game_rungs: BTreeMap<String, u8>,
 }
 
 impl Default for V3Config {
@@ -117,6 +119,7 @@ impl Default for V3Config {
             wireless_receiver: "None selected".into(),
             game_tiers: BTreeMap::new(),
             game_fps_caps: BTreeMap::new(),
+            learned_game_rungs: BTreeMap::new(),
         }
     }
 }
@@ -140,6 +143,13 @@ impl V3Config {
             .get(&exe.to_ascii_lowercase())
             .copied()
             .filter(|v| v.is_finite() && *v >= 20.0 && *v <= 1000.0)
+    }
+
+    pub fn lookup_learned_rung(&self, exe: &str) -> Option<u8> {
+        self.learned_game_rungs
+            .get(&exe.to_ascii_lowercase())
+            .copied()
+            .filter(|r| (2..=5).contains(r))
     }
 }
 

@@ -2,9 +2,9 @@
   "use strict";
 
   // =========================================================================
-  // Downshift v3.2 — Arke UI & Hotkey Recorder
-  // Strict V3UiSnapshot / V3UiCommand IPC contract (docs/V3-BUILD-PLAN.md §2)
-  // Zero external requests, zero AI-slop, full scroll/focus preservation.
+  // Downshift v3.3 — Arke UI, Surgical Patching & Hotkey Recorder
+  // Strict V3UiSnapshot / V3UiCommand IPC contract
+  // Zero external requests, zero AI-slop, persistent DOM for smooth CSS motion.
   // =========================================================================
 
   const ICONS = {
@@ -79,6 +79,7 @@
   const ui = {
     surface: resolveInitialSurface(),
     dashPage: normalizePage(urlParams.get("tab")) || "now",
+    mountedSurface: null,
     lastRenderedPage: null,
     advancedOpen: false,
     hoveredRung: null,
@@ -157,12 +158,14 @@
     const glass = (s && s.settings && VALID_GLASS.has(s.settings.glass)) ? s.settings.glass : "acrylic";
     const accent = (s && s.settings && VALID_ACCENTS.has(s.settings.accent)) ? s.settings.accent : "arkeCopper";
     const signal = (s && s.workload && VALID_SIGNALS.has(s.workload.signal)) ? s.workload.signal : "active";
+    const phase = (s && s.rung && s.rung.phase) ? String(s.rung.phase) : "idle";
     const isManualHold = !!(s && s.rung && s.rung.controlMode === "manual" && !s.rung.isClamped);
 
     root.setAttribute("data-theme", theme);
     root.setAttribute("data-glass", glass);
     root.setAttribute("data-accent", accent);
     root.setAttribute("data-signal", signal);
+    root.setAttribute("data-phase", phase);
     root.setAttribute("data-hold", isManualHold ? "yes" : "no");
   }
 
@@ -241,12 +244,15 @@
             ? { kind: "desktop", label: "Desktop", signal: "active", modeGroup: null, activeMode: null, foregroundApp: "explorer.exe", displayLabel: "Display 1 · 165 Hz" }
             : { kind: "game", label: "Gaming · Smooth", signal: clampParam ? "attention" : "active", modeGroup: "game", activeMode: "smooth", foregroundApp: "ExampleGame.exe", displayLabel: "Display 1 · 165 Hz" };
 
-    const activeRung = isIdle ? 0 : isMedia ? 1 : isAi ? 3 : clampParam ? 3 : 2;
+    const activeRung = isIdle ? 0 : isMedia ? 1 : isAi ? 3 : clampParam ? 3 : 4;
     const ceilingRung = clampParam ? 3 : null;
     const tempC = clampParam ? 76.0 : isIdle ? 37.0 : isMedia ? 49.0 : isAi ? 66.0 : 64.0;
     const powerW = clampParam ? 204.0 : isIdle ? 12.0 : isMedia ? 43.0 : isAi ? 162.0 : 158.0;
-    const fps = isGame ? (clampParam ? 92.0 : 112.0) : null;
+    const fps = isGame ? (clampParam ? 92.0 : 148.0) : null;
     const gpuUtilPct = isIdle ? 2.0 : isMedia ? 18.0 : isAi ? 91.0 : clampParam ? 97.0 : 64.0;
+    const phase = clampParam ? "thermalLimit" : isGame ? "calibrating" : "idle";
+    const phaseLabel = clampParam ? "Thermal limit" : isGame ? "Calibrating" : "";
+    const targetFps = isGame ? 156.8 : null;
 
     return {
       schemaVersion: 3,
@@ -263,10 +269,13 @@
         isDryRun: isDry,
         isClamped: clampParam,
         isStabilized: false,
+        phase,
+        phaseLabel,
+        targetFps,
         reason: clampParam
           ? "Thermal limit holding R3 at 76°C."
           : isGame
-            ? (isDry ? "Would hold R2 · GPU at 64%, waiting on CPU." : "Holding R2 · GPU at 64%, waiting on CPU.")
+            ? (isDry ? "Would calibrate at R4 · targeting 157 fps on 165 Hz." : "Calibrating at R4 · targeting 157 fps on 165 Hz.")
             : isAi
               ? "R3 matches your Efficiency rule for local compute."
               : isIdle
@@ -301,11 +310,11 @@
       ],
       displays: [
         { id: "DISPLAY1", name: "Display 1", primary: true, width: 3840, height: 2160, refreshHz: 165.0, defaultTier: "smooth" },
-        { id: "DISPLAY2", name: "Display 2", primary: false, width: 1440, height: 2560, refreshHz: 120.0, defaultTier: "competitive" }
+        { id: "DISPLAY2", name: "Display 2", primary: false, width: 1440, height: 2560, refreshHz: 330.0, defaultTier: "smooth" }
       ],
       gameRules: [
-        { id: "game-1", exe: "ExampleGame.exe", tier: "auto", hint: "CPU bound · try Smooth" },
-        { id: "game-2", exe: "ArenaShooter.exe", tier: "competitive", hint: null }
+        { id: "game-1", exe: "ExampleGame.exe", tier: "auto", hint: "CPU bound · try Smooth", learnedRung: 3 },
+        { id: "game-2", exe: "ArenaShooter.exe", tier: "competitive", hint: null, learnedRung: null }
       ],
       capabilities: {
         gpuName: "Detected GPU (sample)",
@@ -340,7 +349,7 @@
         wirelessReceiver: "None selected"
       },
       about: {
-        version: "3.2.1",
+        version: "3.3.0",
         buildSha: "local",
         repo: "zacariec/downshift",
         repoUrl: "https://github.com/zacariec/downshift",
@@ -363,6 +372,8 @@
     if (!s || !cmd) return;
     if (cmd.type === "setControlMode") {
       s.rung.controlMode = cmd.mode;
+      s.rung.phase = cmd.mode === "manual" ? "locked" : (s.workload.kind === "game" ? "cruising" : "idle");
+      s.rung.phaseLabel = cmd.mode === "manual" ? "Locked" : (s.workload.kind === "game" ? "Cruising" : "");
       s.rung.reason = cmd.mode === "manual"
         ? `${s.rung.isDryRun ? "Would hold" : "Holding"} R${s.rung.activeRung} · you chose this level.`
         : "Auto resumed for the current workload.";
@@ -373,6 +384,8 @@
       s.rung.controlMode = "manual";
       s.rung.activeRung = next;
       s.rung.proposedRung = next;
+      s.rung.phase = s.rung.isClamped ? "thermalLimit" : "locked";
+      s.rung.phaseLabel = s.rung.isClamped ? "Thermal limit" : "Locked";
       s.rung.reason = `${s.rung.isDryRun ? "Would hold" : "Holding"} R${next} · you chose this level.`;
       s.recentDecisions.unshift({ time: "Just now", rung: `R${next}`, simulated: s.rung.isDryRun, reason: s.rung.reason });
       s.recentDecisions = s.recentDecisions.slice(0, 4);
@@ -380,12 +393,14 @@
     } else if (cmd.type === "setGameMode") {
       s.workload.activeMode = cmd.mode;
       s.workload.label = "Gaming · " + titleCaseTier(cmd.mode);
-      const map = { smooth: 2, competitive: 4, heavy: 5 };
+      const map = { smooth: 3, competitive: 5, heavy: 4 };
       const cap = s.rung.ceilingRung != null ? s.rung.ceilingRung : 5;
-      const r = Math.min(map[cmd.mode] || 2, cap);
+      const r = Math.min(map[cmd.mode] || 3, cap);
       s.rung.activeRung = r;
       s.rung.proposedRung = r;
       s.rung.controlMode = "auto";
+      s.rung.phase = cmd.mode === "competitive" ? "locked" : "cruising";
+      s.rung.phaseLabel = cmd.mode === "competitive" ? "Locked" : "Cruising";
       s.rung.reason = `R${r} matches your ${titleCaseTier(cmd.mode)} goal.`;
       render();
     } else if (cmd.type === "setAiMode") {
@@ -398,6 +413,17 @@
     } else if (cmd.type === "setGameRuleTier") {
       const g = (s.gameRules || []).find((x) => x.exe === cmd.exe);
       if (g) g.tier = cmd.tier;
+      render();
+    } else if (cmd.type === "resetLearnedRung") {
+      const g = (s.gameRules || []).find((x) => x.exe === cmd.exe);
+      if (g) g.learnedRung = null;
+      s.notice = { text: `Reset learned gear for ${cmd.exe}.`, warn: false };
+      render();
+    } else if (cmd.type === "reportIssueWithLogs") {
+      s.notice = { text: "Opened GitHub issue · saved scrubbed logs (preview).", warn: false };
+      render();
+    } else if (cmd.type === "exportDiagnostics") {
+      s.notice = { text: "Saved scrubbed diagnostics JSON (preview).", warn: false };
       render();
     } else if (cmd.type === "setIdleDelay") {
       s.settings.idleDelaySecs = cmd.seconds;
@@ -441,6 +467,8 @@
       const hot = s.telemetry.tempC != null && s.telemetry.tempC >= limit;
       s.rung.isClamped = hot;
       s.rung.ceilingRung = hot ? 3 : null;
+      s.rung.phase = hot ? "thermalLimit" : (s.workload.kind === "game" ? "calibrating" : "idle");
+      s.rung.phaseLabel = hot ? "Thermal limit" : (s.workload.kind === "game" ? "Calibrating" : "");
       s.workload.signal = hot ? "attention" : "active";
       render();
     } else if (cmd.type === "setDryRun") {
@@ -639,7 +667,9 @@
     const ceiling = (r.ceilingRung != null && isFinite(r.ceilingRung)) ? r.ceilingRung : null;
     const activeIdx = Math.max(0, Math.min(5, r.activeRung != null ? r.activeRung : 0));
     const proposedIdx = Math.max(0, Math.min(5, r.proposedRung != null ? r.proposedRung : activeIdx));
-    const thumbIdx = Math.max(0, Math.min(5, ceiling != null ? Math.min(activeIdx, ceiling) : activeIdx));
+    const thumbIdx = isDry
+      ? proposedIdx
+      : Math.max(0, Math.min(5, ceiling != null ? Math.min(activeIdx, ceiling) : activeIdx));
 
     const firstDisabledByCeiling = ceiling != null && ceiling < 5 ? ceiling + 1 : -1;
 
@@ -655,7 +685,8 @@
       return `<button type="button" class="${classes.join(" ")}" data-action="select-rung" data-rung="${i}" aria-label="Hold ${esc(item.code)}" aria-pressed="${isActive}"${disabled ? ` disabled aria-disabled="true"` : ""}${withDetail ? ` data-rung-detail="true"` : ""}>${esc(item.code)}</button>`;
     }).join("");
 
-    const thumbHtml = isDry ? "" : `<span class="rung-thumb" aria-hidden="true" style="--thumb-pos:${thumbIdx};"></span>`;
+    // ALWAYS keep .rung-thumb mounted so CSS spring slide animates in both Live and Dry Run.
+    const thumbHtml = `<span class="rung-thumb${isDry ? " is-sim-thumb" : ""}" aria-hidden="true" style="--thumb-pos:${thumbIdx};"></span>`;
     return `<div class="rung-rail" role="group" aria-label="Select a rung to hold">${thumbHtml}${buttons}</div>`;
   }
 
@@ -705,19 +736,42 @@
     return `<div class="dry-line">${esc(line)}</div>`;
   }
 
+  function phaseBadgeInfo(s) {
+    const r = s && s.rung ? s.rung : {};
+    const phase = r.phase || "idle";
+    const label = r.phaseLabel || (phase === "idle" ? "" : phase);
+    const hidden = phase === "idle" || !label;
+    return { phase, label: hidden ? "" : label, hidden };
+  }
+
+  function formatContextLine(s) {
+    const w = s && s.workload ? s.workload : {};
+    const r = s && s.rung ? s.rung : {};
+    const parts = [];
+    if (w.foregroundApp) parts.push(w.foregroundApp);
+    if (w.displayLabel) parts.push(w.displayLabel);
+    if (r.targetFps != null && isFinite(r.targetFps)) {
+      parts.push(`Target ${Math.round(r.targetFps)} fps`);
+    }
+    return parts.join(" · ");
+  }
+
   // =========================================================================
-  // Tray Surface (328 / 304 DIP)
+  // Tray Surface (328 / 304 DIP) — Mounted ONCE, patched in place
   // =========================================================================
   function renderTray(s) {
     const label = (s.workload && s.workload.label) ? s.workload.label : "Downshift";
     const reason = (s.rung && s.rung.reason) ? s.rung.reason : "";
+    const pb = phaseBadgeInfo(s);
+    const mg = (s.workload && s.workload.modeGroup) ? s.workload.modeGroup : "";
 
     return `
       <section class="tray-flyout" aria-label="Downshift tray">
         <header class="tray-head">
           <div class="flex">
             <span class="led" aria-hidden="true"></span>
-            <span class="tray-title truncate">${esc(label)}</span>
+            <span class="tray-title truncate" id="tray-workload-label">${esc(label)}</span>
+            <span class="phase-badge${pb.hidden ? " is-hidden" : ""}" id="tray-phase-badge" data-phase="${esc(pb.phase)}">${esc(pb.label)}</span>
           </div>
           <button type="button" class="icon-btn" data-action="open-dashboard" data-page="settings" aria-label="Settings" title="Settings">
             ${ICONS.settings}
@@ -725,16 +779,16 @@
         </header>
 
         <div class="flyout-body arke-scroll">
-          ${renderNoticeLine(s)}
-          <div class="reason-text">${esc(reason)}</div>
-          ${renderDryLine(s)}
-          ${renderMetrics(s, true)}
+          <div id="tray-notice-slot">${renderNoticeLine(s)}</div>
+          <div class="reason-text" id="tray-reason">${esc(reason)}</div>
+          <div id="tray-dry-slot">${renderDryLine(s)}</div>
+          <div id="tray-metrics-slot">${renderMetrics(s, true)}</div>
           <div class="head rung-head">
             <strong>Rung</strong>
             ${renderModeToggle(s)}
           </div>
           ${renderRungRail(s, false)}
-          ${renderContextMode(s, true)}
+          <div id="tray-context-mode" data-mode-group="${esc(mg)}">${renderContextMode(s, true)}</div>
         </div>
 
         <footer class="tray-foot">
@@ -750,59 +804,67 @@
   // =========================================================================
   // Dashboard Pages: Now | Rules | Settings (+ collapsed Advanced)
   // =========================================================================
+  function renderDecisionsListHtml(s) {
+    const decisions = (Array.isArray(s.recentDecisions) ? s.recentDecisions : []).slice(0, 4);
+    if (decisions.length === 0) {
+      return `<div class="decision-row"><time>—</time><span class="decision-rung">—</span><span class="muted">No recent decisions recorded yet.</span></div>`;
+    }
+    return decisions.map((d) => {
+      const isSim = !!d.simulated;
+      const alreadyPrefixed = /^preview\b/i.test(String(d.reason || ""));
+      const originTag = isSim
+        ? (alreadyPrefixed ? "" : `<span class="decision-origin">Simulated</span>`)
+        : `<span class="decision-origin">Applied</span>`;
+      return `
+        <div class="decision-row">
+          <time>${esc(d.time || "—")}</time>
+          <span class="decision-rung${isSim ? " is-sim" : ""}" title="${isSim ? "Simulated decision" : "Applied decision"}">${esc(d.rung || "—")}</span>
+          <span class="decision-msg">${esc(d.reason || "")}${originTag}</span>
+        </div>
+      `;
+    }).join("");
+  }
+
+  function renderUpdateNoticeHtml(s) {
+    const about = s.about || {};
+    const hasPrimaryNotice = !!(s.notice && (typeof s.notice === "string" ? s.notice : (s.notice.text || s.notice.message)));
+    return (!hasPrimaryNotice && about.updateStatus === "available" && about.latestVersion)
+      ? `<div class="notice-line" role="status">Update v${esc(about.latestVersion)} available in Settings → About.</div>`
+      : "";
+  }
+
   function renderNowPage(s) {
     const label = (s.workload && s.workload.label) ? s.workload.label : "Desktop";
-    const app = s.workload && s.workload.foregroundApp ? s.workload.foregroundApp : null;
-    const disp = s.workload && s.workload.displayLabel ? s.workload.displayLabel : null;
-    const contextMeta = [app, disp].filter(Boolean).join(" · ");
+    const contextMeta = formatContextLine(s);
+    const pb = phaseBadgeInfo(s);
 
     const activeIdx = ui.focusedRung != null
       ? ui.focusedRung
       : (ui.hoveredRung != null ? ui.hoveredRung : effectiveRungIndex(s));
 
-    const decisions = (Array.isArray(s.recentDecisions) ? s.recentDecisions : []).slice(0, 4);
-    const decisionsHtml = decisions.length === 0
-      ? `<div class="decision-row"><time>—</time><span class="decision-rung">—</span><span class="muted">No recent decisions recorded yet.</span></div>`
-      : decisions.map((d) => {
-          const isSim = !!d.simulated;
-          const alreadyPrefixed = /^preview\b/i.test(String(d.reason || ""));
-          const originTag = isSim
-            ? (alreadyPrefixed ? "" : `<span class="decision-origin">Simulated</span>`)
-            : `<span class="decision-origin">Applied</span>`;
-          return `
-            <div class="decision-row">
-              <time>${esc(d.time || "—")}</time>
-              <span class="decision-rung${isSim ? " is-sim" : ""}" title="${isSim ? "Simulated decision" : "Applied decision"}">${esc(d.rung || "—")}</span>
-              <span class="decision-msg">${esc(d.reason || "")}${originTag}</span>
-            </div>
-          `;
-        }).join("");
-
     const stabilizedNote = s.rung && s.rung.isStabilized
       ? ` <span class="muted">· Stabilized hold active</span>`
       : "";
 
-    const about = s.about || {};
-    const hasPrimaryNotice = !!(s.notice && (typeof s.notice === "string" ? s.notice : (s.notice.text || s.notice.message)));
-    const updateNoticeHtml = (!hasPrimaryNotice && about.updateStatus === "available" && about.latestVersion)
-      ? `<div class="notice-line" role="status">Update v${esc(about.latestVersion)} available in Settings → About.</div>`
-      : "";
-
     return `
       <div class="paper-head">
-        <div>
-          <h1 class="flex"><span class="led" aria-hidden="true"></span><span class="truncate">${esc(label)}</span></h1>
-          ${contextMeta ? `<div class="context-line">${esc(contextMeta)}</div>` : ""}
+        <div style="min-width:0;flex:1 1 auto;">
+          <h1 class="flex">
+            <span class="led" aria-hidden="true"></span>
+            <span class="truncate" id="now-workload-label">${esc(label)}</span>
+            <span class="phase-badge${pb.hidden ? " is-hidden" : ""}" id="now-phase-badge" data-phase="${esc(pb.phase)}">${esc(pb.label)}</span>
+          </h1>
+          <div class="context-line" id="now-context-line"${contextMeta ? "" : ` style="display:none;"`}>${esc(contextMeta)}</div>
         </div>
         ${renderModeToggle(s)}
       </div>
-      ${renderNoticeLine(s)}
-      ${updateNoticeHtml}
-      ${renderDryLine(s)}
-      ${renderMetrics(s, false)}
+      <div id="now-notice-slot">${renderNoticeLine(s)}</div>
+      <div id="now-update-notice-slot">${renderUpdateNoticeHtml(s)}</div>
+      <div id="now-dry-slot">${renderDryLine(s)}</div>
+      <div id="now-metrics-slot">${renderMetrics(s, false)}</div>
 
       <h2>Why this rung</h2>
-      <div class="reason-text">${esc((s.rung && s.rung.reason) || "Observing current workload.")}${stabilizedNote}</div>
+      <div class="reason-text" id="now-reason">${esc((s.rung && s.rung.reason) || "Observing current workload.")}${stabilizedNote}</div>
 
       <div class="head" style="margin-top: 8px;">
         <strong>Performance rung</strong>
@@ -812,70 +874,87 @@
       <div class="rung-detail" id="rung-detail" aria-live="polite">${esc(rungDetailFor(s, activeIdx))}</div>
 
       <h2>Recent decisions</h2>
-      <div class="decision-list" role="list" aria-label="Recent decisions">${decisionsHtml}</div>
+      <div class="decision-list" id="now-decision-list" role="list" aria-label="Recent decisions">${renderDecisionsListHtml(s)}</div>
     `;
   }
 
-  function renderRulesPage(s) {
+  function renderDisplaysRowsHtml(s) {
     const displays = Array.isArray(s.displays) ? s.displays : [];
-    const displayRows = displays.length === 0
-      ? `<div class="row"><div class="row-copy"><span class="muted">No displays detected yet.</span></div></div>`
-      : displays.map((d) => {
-          const name = `${d.name || d.id}${d.primary ? " · Primary" : ""}`;
-          const spec = (d.width && d.height)
-            ? `${d.width} × ${d.height}${d.refreshHz ? ` · ${Math.round(d.refreshHz)} Hz` : ""}`
-            : (d.refreshHz ? `${Math.round(d.refreshHz)} Hz` : "");
-          return `
-            <div class="row">
-              <div class="row-copy">
-                <span class="row-label">${esc(name)}</span>
-                ${spec ? `<span class="row-sub tnum">${esc(spec)}</span>` : ""}
-              </div>
-              <div class="row-ctrl muted">Auto ${esc(titleCaseTier(d.defaultTier))}</div>
-            </div>
-          `;
-        }).join("");
+    if (displays.length === 0) {
+      return `<div class="row"><div class="row-copy"><span class="muted">No displays detected yet.</span></div></div>`;
+    }
+    return displays.map((d) => {
+      const name = `${d.name || d.id}${d.primary ? " · Primary" : ""}`;
+      const spec = (d.width && d.height)
+        ? `${d.width} × ${d.height}${d.refreshHz ? ` · ${Math.round(d.refreshHz)} Hz` : ""}`
+        : (d.refreshHz ? `${Math.round(d.refreshHz)} Hz` : "");
+      return `
+        <div class="row">
+          <div class="row-copy">
+            <span class="row-label">${esc(name)}</span>
+            ${spec ? `<span class="row-sub tnum">${esc(spec)}</span>` : ""}
+          </div>
+          <div class="row-ctrl muted">Auto ${esc(titleCaseTier(d.defaultTier))}</div>
+        </div>
+      `;
+    }).join("");
+  }
 
+  function renderGameRulesRowsHtml(s) {
     const gameRules = Array.isArray(s.gameRules) ? s.gameRules : [];
-    const gameRows = gameRules.length === 0
-      ? `<div class="row"><div class="row-copy"><span class="muted">No game overrides configured.</span></div></div>`
-      : gameRules.map((g) => {
-          const seg = renderSeg(
-            [
-              { value: "auto", label: "Auto" },
-              { value: "competitive", label: "Comp" },
-              { value: "smooth", label: "Smooth" },
-              { value: "heavy", label: "Heavy" }
-            ],
-            g.tier || "auto",
-            "set-game-rule-tier",
-            `Override for ${g.exe}`,
-            "",
-            `data-exe="${esc(g.exe)}"`
-          );
-          return `
-            <div class="row">
-              <div class="row-copy">
-                <span class="row-label mono">${esc(g.exe)}</span>
-                ${g.hint ? `<span class="row-sub">${esc(g.hint)}</span>` : ""}
-              </div>
-              <div class="row-ctrl">${seg}</div>
-            </div>
-          `;
-        }).join("");
+    if (gameRules.length === 0) {
+      return `<div class="row"><div class="row-copy"><span class="muted">No game overrides configured.</span></div></div>`;
+    }
+    return gameRules.map((g) => {
+      const learnedHtml = g.learnedRung != null
+        ? `<span class="learned-chip" data-learned-chip="${esc(g.exe)}">Learned R${esc(g.learnedRung)}</span>`
+        : "";
+      const resetHtml = g.learnedRung != null
+        ? `<button type="button" class="btn-quiet" data-action="reset-learned-rung" data-exe="${esc(g.exe)}">Reset</button>`
+        : "";
+      const seg = renderSeg(
+        [
+          { value: "auto", label: "Auto" },
+          { value: "competitive", label: "Comp" },
+          { value: "smooth", label: "Smooth" },
+          { value: "heavy", label: "Heavy" }
+        ],
+        g.tier || "auto",
+        "set-game-rule-tier",
+        `Override for ${g.exe}`,
+        "",
+        `data-exe="${esc(g.exe)}"`
+      );
+      return `
+        <div class="row" data-rule-exe="${esc(g.exe)}">
+          <div class="row-copy">
+            <span class="row-label mono">${esc(g.exe)}${learnedHtml}</span>
+            ${g.hint ? `<span class="row-sub">${esc(g.hint)}</span>` : ""}
+          </div>
+          <div class="row-ctrl">${resetHtml}${seg}</div>
+        </div>
+      `;
+    }).join("");
+  }
 
+  function gameRulesStructKey(s) {
+    const gameRules = Array.isArray(s && s.gameRules) ? s.gameRules : [];
+    return gameRules.map((g) => `${g.exe}:${g.learnedRung == null ? "" : g.learnedRung}:${g.hint || ""}`).join("|");
+  }
+
+  function renderRulesPage(s) {
     const aiMode = (s.settings && s.settings.aiMode) ? s.settings.aiMode : "efficiency";
     const idleSecs = (s.settings && s.settings.idleDelaySecs != null) ? s.settings.idleDelaySecs : 120;
 
     return `
       <h1>Rules</h1>
-      ${renderNoticeLine(s)}
+      <div id="rules-notice-slot">${renderNoticeLine(s)}</div>
 
       <h2>Detected displays</h2>
-      ${displayRows}
+      <div id="rules-displays-list">${renderDisplaysRowsHtml(s)}</div>
 
       <h2>Games</h2>
-      ${gameRows}
+      <div id="rules-games-list" data-struct-key="${esc(gameRulesStructKey(s))}">${renderGameRulesRowsHtml(s)}</div>
 
       <h2>Other workloads</h2>
       <div class="row">
@@ -965,7 +1044,7 @@
 
   function renderAboutSection(s) {
     const about = s.about || {};
-    const version = about.version || "3.2.1";
+    const version = about.version || "3.3.0";
     const buildSha = (about.buildSha && about.buildSha !== "local") ? ` · ${about.buildSha}` : "";
     const repo = about.repo || "zacariec/downshift";
     const repoUrl = about.repoUrl || "https://github.com/zacariec/downshift";
@@ -1007,10 +1086,12 @@
       <h2>About</h2>
       <div class="row">
         <div class="row-copy">
-          <span class="row-label tnum">Downshift v${esc(version)}${esc(buildSha)}</span>
-          <span class="row-sub">${esc(repo)}</span>
+          <span class="row-label tnum" id="about-version-label">Downshift v${esc(version)}${esc(buildSha)}</span>
+          <span class="row-sub" id="about-repo-label">${esc(repo)}</span>
         </div>
         <div class="row-ctrl">
+          <button type="button" class="btn-outline" data-action="report-issue">Report issue</button>
+          <button type="button" class="btn-outline" data-action="export-diagnostics">Save logs</button>
           <button type="button" class="btn-outline" data-action="open-external-url" data-url="${esc(repoUrl)}">GitHub</button>
         </div>
       </div>
@@ -1018,9 +1099,9 @@
       <div class="row">
         <div class="row-copy">
           <span class="row-label">Updates</span>
-          <span class="row-sub${statusWarn ? " is-warn" : ""}" aria-live="polite">${esc(statusText)}</span>
+          <span class="row-sub${statusWarn ? " is-warn" : ""}" id="about-update-status" aria-live="polite">${esc(statusText)}</span>
         </div>
-        <div class="row-ctrl">
+        <div class="row-ctrl" id="about-update-ctrls">
           ${releaseNotesBtn}
           ${primaryActionBtn}
         </div>
@@ -1068,7 +1149,7 @@
 
     return `
       <h1>Settings</h1>
-      ${renderNoticeLine(s)}
+      <div id="settings-notice-slot">${renderNoticeLine(s)}</div>
 
       <h2>Dynamic Island</h2>
       <div class="row">
@@ -1141,7 +1222,7 @@
       <div class="row">
         <div class="row-copy">
           <span class="row-label">Accent</span>
-          <span class="row-sub">${esc(activeAccentObj.label)}</span>
+          <span class="row-sub" id="settings-accent-label">${esc(activeAccentObj.label)}</span>
         </div>
         <div class="row-ctrl">
           <div class="swatch-group" role="group" aria-label="Accent color">${swatchButtons}</div>
@@ -1187,20 +1268,19 @@
 
       <div class="row">
         <div class="row-copy">
-          <span class="row-label">${s.mode === "live" ? "Dry run" : "Dry run (observe only)"}</span>
-          ${dryLocked
-            ? `<span class="row-sub">${esc(st.dryRunLockedReason)}</span>`
+          <span class="row-label" id="settings-dryrun-label">${s.mode === "live" ? "Dry run" : "Dry run (observe only)"}</span>
+          <span class="row-sub" id="settings-dryrun-sub">${dryLocked
+            ? esc(st.dryRunLockedReason)
             : (s.mode === "live"
-              ? `<span class="row-sub">Live GPU control active. Turn on to restore stock and observe.</span>`
-              : `<span class="row-sub">Simulate decisions without changing hardware limits.</span>`)}
+              ? "Live GPU control active. Turn on to restore stock and observe."
+              : "Simulate decisions without changing hardware limits.")}</span>
         </div>
         <div class="row-ctrl">
-          ${dryLocked && caps.adminStatus === "No"
+          <span id="settings-dryrun-actions">${dryLocked && caps.adminStatus === "No"
             ? `<button type="button" class="btn-outline" data-action="relaunch-elevated">Restart as admin</button>`
-            : ""}
-          ${s.mode === "live"
+            : ""}${s.mode === "live"
             ? `<button type="button" class="btn-outline" data-action="restore-stock">Restore stock</button>`
-            : ""}
+            : ""}</span>
           ${renderSwitch(!!st.dryRun, "toggle-dry-run", "dryRun", "Dry run", dryLocked)}
         </div>
       </div>
@@ -1214,25 +1294,25 @@
         <div class="row">
           <div class="row-copy">
             <span class="row-label">GPU</span>
-            ${caps.gpuName ? `<span class="row-sub">${esc(caps.gpuName)}</span>` : ""}
+            <span class="row-sub" id="cap-gpu-name"${caps.gpuName ? "" : ` style="display:none;"`}>${esc(caps.gpuName || "")}</span>
           </div>
-          <span class="cap-val">${esc(caps.gpuStatus || "Unavailable")}</span>
+          <span class="cap-val" id="cap-gpu-status">${esc(caps.gpuStatus || "Unavailable")}</span>
         </div>
         <div class="row">
           <div class="row-copy"><span class="row-label">NVML</span></div>
-          <span class="cap-val">${esc(caps.nvmlStatus || "Unavailable")}</span>
+          <span class="cap-val" id="cap-nvml-status">${esc(caps.nvmlStatus || "Unavailable")}</span>
         </div>
         <div class="row">
           <div class="row-copy"><span class="row-label">ETW FPS</span></div>
-          <span class="cap-val">${esc(caps.etwStatus || "Unavailable")}</span>
+          <span class="cap-val" id="cap-etw-status">${esc(caps.etwStatus || "Unavailable")}</span>
         </div>
         <div class="row">
           <div class="row-copy"><span class="row-label">WDDM PDH</span></div>
-          <span class="cap-val">${esc(caps.pdhStatus || "Unavailable")}</span>
+          <span class="cap-val" id="cap-pdh-status">${esc(caps.pdhStatus || "Unavailable")}</span>
         </div>
         <div class="row">
           <div class="row-copy"><span class="row-label">CPU PERFEPP</span></div>
-          <span class="cap-val">${esc(caps.cpuEppStatus || "Observe only")}</span>
+          <span class="cap-val" id="cap-epp-status">${esc(caps.cpuEppStatus || "Observe only")}</span>
         </div>
         <div class="row">
           <div class="row-copy"><span class="row-label">Admin</span></div>
@@ -1240,15 +1320,15 @@
             ${dryLocked && caps.adminStatus === "No"
               ? `<button type="button" class="btn-outline" data-action="relaunch-elevated">Restart as admin</button>`
               : ""}
-            <span class="cap-val">${esc(caps.adminStatus || "No")}</span>
+            <span class="cap-val" id="cap-admin-status">${esc(caps.adminStatus || "No")}</span>
           </div>
         </div>
         <div class="row">
           <div class="row-copy">
             <span class="row-label">Fullscreen hotkey</span>
-            ${caps.sameScreenPreviewStatus ? `<span class="row-sub">${esc(caps.sameScreenPreviewStatus)}</span>` : ""}
+            <span class="row-sub" id="cap-preview-status"${caps.sameScreenPreviewStatus ? "" : ` style="display:none;"`}>${esc(caps.sameScreenPreviewStatus || "")}</span>
           </div>
-          <span class="cap-val">${esc(caps.hotkeyStatus || "Off")}</span>
+          <span class="cap-val" id="cap-hotkey-status">${esc(caps.hotkeyStatus || "Off")}</span>
         </div>
 
         <div class="row">
@@ -1479,13 +1559,327 @@
     }
   }
 
+  function setHtmlIfChanged(el, html) {
+    if (!el) return;
+    if (el.__lastHtml !== html) {
+      el.__lastHtml = html;
+      el.innerHTML = html;
+    }
+  }
+
+  function setTextIfChanged(el, text) {
+    if (!el) return;
+    const str = String(text == null ? "" : text);
+    if (el.textContent !== str) el.textContent = str;
+  }
+
+  function patchPhaseBadge(el, s) {
+    if (!el) return;
+    const pb = phaseBadgeInfo(s);
+    el.setAttribute("data-phase", pb.phase);
+    el.classList.toggle("is-hidden", pb.hidden);
+    setTextIfChanged(el, pb.label);
+  }
+
+  function patchModeToggle(scope, s) {
+    if (!scope) return;
+    const mode = (s.rung && s.rung.controlMode === "manual") ? "manual" : "auto";
+    scope.querySelectorAll('[data-action="set-control-mode"]').forEach((btn) => {
+      const pressed = btn.dataset.mode === mode ? "true" : "false";
+      if (btn.getAttribute("aria-pressed") !== pressed) {
+        btn.setAttribute("aria-pressed", pressed);
+      }
+    });
+  }
+
+  function patchRungRail(scope, s) {
+    if (!scope) return;
+    const rail = scope.querySelector(".rung-rail");
+    if (!rail) return;
+    const r = s.rung || {};
+    const list = currentRungList(s);
+    const isDry = !!r.isDryRun;
+    const ceiling = (r.ceilingRung != null && isFinite(r.ceilingRung)) ? r.ceilingRung : null;
+    const activeIdx = Math.max(0, Math.min(5, r.activeRung != null ? r.activeRung : 0));
+    const proposedIdx = Math.max(0, Math.min(5, r.proposedRung != null ? r.proposedRung : activeIdx));
+    const thumbIdx = isDry
+      ? proposedIdx
+      : Math.max(0, Math.min(5, ceiling != null ? Math.min(activeIdx, ceiling) : activeIdx));
+    const firstDisabledByCeiling = ceiling != null && ceiling < 5 ? ceiling + 1 : -1;
+
+    const thumb = rail.querySelector(".rung-thumb");
+    if (thumb) {
+      thumb.style.setProperty("--thumb-pos", String(thumbIdx));
+      thumb.classList.toggle("is-sim-thumb", isDry);
+    }
+
+    rail.querySelectorAll(".rung-btn").forEach((btn) => {
+      const i = parseInt(btn.dataset.rung, 10);
+      const item = list[i] || { code: "R" + i, available: true };
+      const clampedOut = ceiling != null && i > ceiling;
+      const disabled = clampedOut || item.available === false;
+      const isActive = isDry ? i === proposedIdx : i === activeIdx;
+
+      btn.setAttribute("aria-pressed", isActive ? "true" : "false");
+      btn.disabled = disabled;
+      if (disabled) btn.setAttribute("aria-disabled", "true");
+      else btn.removeAttribute("aria-disabled");
+      btn.classList.toggle("is-ceiling", i === firstDisabledByCeiling);
+      btn.classList.toggle("is-sim", isDry && i === proposedIdx);
+    });
+  }
+
+  function patchSegGroup(scope, action, activeValue, extraSelector) {
+    if (!scope) return;
+    const sel = `[data-action="${action}"]${extraSelector || ""}`;
+    scope.querySelectorAll(sel).forEach((btn) => {
+      const pressed = String(btn.dataset.value) === String(activeValue) ? "true" : "false";
+      if (btn.getAttribute("aria-pressed") !== pressed) {
+        btn.setAttribute("aria-pressed", pressed);
+      }
+    });
+  }
+
+  function patchSwitchEl(scope, key, checked, disabled) {
+    if (!scope) return;
+    const el = scope.querySelector(`.switch[data-key="${key}"]`);
+    if (!el) return;
+    const val = checked ? "true" : "false";
+    if (el.getAttribute("aria-checked") !== val) el.setAttribute("aria-checked", val);
+    if (typeof disabled === "boolean") {
+      el.disabled = disabled;
+      if (disabled) el.setAttribute("aria-disabled", "true");
+      else el.removeAttribute("aria-disabled");
+    }
+  }
+
+  function patchTray(s) {
+    const label = (s.workload && s.workload.label) ? s.workload.label : "Downshift";
+    const reason = (s.rung && s.rung.reason) ? s.rung.reason : "";
+    setTextIfChanged(document.getElementById("tray-workload-label"), label);
+    patchPhaseBadge(document.getElementById("tray-phase-badge"), s);
+    setHtmlIfChanged(document.getElementById("tray-notice-slot"), renderNoticeLine(s));
+    setTextIfChanged(document.getElementById("tray-reason"), reason);
+    setHtmlIfChanged(document.getElementById("tray-dry-slot"), renderDryLine(s));
+    setHtmlIfChanged(document.getElementById("tray-metrics-slot"), renderMetrics(s, true));
+
+    const root = document.getElementById("app");
+    patchModeToggle(root, s);
+    patchRungRail(root, s);
+
+    const ctxSlot = document.getElementById("tray-context-mode");
+    if (ctxSlot) {
+      const nextMg = (s.workload && s.workload.modeGroup) ? s.workload.modeGroup : "";
+      if (ctxSlot.dataset.modeGroup !== nextMg) {
+        ctxSlot.dataset.modeGroup = nextMg;
+        ctxSlot.innerHTML = renderContextMode(s, true);
+      } else if (nextMg === "game") {
+        patchSegGroup(ctxSlot, "set-game-mode", s.workload.activeMode || "smooth");
+      } else if (nextMg === "localAi") {
+        patchSegGroup(ctxSlot, "set-ai-mode", (s.settings && s.settings.aiMode) ? s.settings.aiMode : (s.workload.activeMode || "efficiency"));
+      }
+    }
+  }
+
+  function patchDashboardNav() {
+    document.querySelectorAll(".nav-item[data-action='open-page']").forEach((btn) => {
+      const cur = btn.dataset.page === ui.dashPage ? "page" : "false";
+      if (btn.getAttribute("aria-current") !== cur) btn.setAttribute("aria-current", cur);
+    });
+  }
+
+  function patchNowPage(s) {
+    const label = (s.workload && s.workload.label) ? s.workload.label : "Desktop";
+    const contextMeta = formatContextLine(s);
+    const content = document.getElementById("content-scroll");
+    if (!content) return;
+
+    setTextIfChanged(document.getElementById("now-workload-label"), label);
+    patchPhaseBadge(document.getElementById("now-phase-badge"), s);
+
+    const ctxEl = document.getElementById("now-context-line");
+    if (ctxEl) {
+      ctxEl.style.display = contextMeta ? "" : "none";
+      setTextIfChanged(ctxEl, contextMeta);
+    }
+
+    setHtmlIfChanged(document.getElementById("now-notice-slot"), renderNoticeLine(s));
+    setHtmlIfChanged(document.getElementById("now-update-notice-slot"), renderUpdateNoticeHtml(s));
+    setHtmlIfChanged(document.getElementById("now-dry-slot"), renderDryLine(s));
+    setHtmlIfChanged(document.getElementById("now-metrics-slot"), renderMetrics(s, false));
+
+    const stabilizedNote = s.rung && s.rung.isStabilized
+      ? ` <span class="muted">· Stabilized hold active</span>`
+      : "";
+    setHtmlIfChanged(
+      document.getElementById("now-reason"),
+      `${esc((s.rung && s.rung.reason) || "Observing current workload.")}${stabilizedNote}`
+    );
+
+    patchModeToggle(content, s);
+    patchRungRail(content, s);
+    updateRungDetailText();
+    setHtmlIfChanged(document.getElementById("now-decision-list"), renderDecisionsListHtml(s));
+  }
+
+  function patchRulesPage(s) {
+    const content = document.getElementById("content-scroll");
+    if (!content) return;
+    setHtmlIfChanged(document.getElementById("rules-notice-slot"), renderNoticeLine(s));
+
+    const dispList = document.getElementById("rules-displays-list");
+    setHtmlIfChanged(dispList, renderDisplaysRowsHtml(s));
+
+    const gamesList = document.getElementById("rules-games-list");
+    if (gamesList) {
+      const gameRules = Array.isArray(s.gameRules) ? s.gameRules : [];
+      const structKey = gameRulesStructKey(s);
+      if (gamesList.dataset.structKey !== structKey) {
+        gamesList.dataset.structKey = structKey;
+        gamesList.innerHTML = renderGameRulesRowsHtml(s);
+      } else {
+        for (const g of gameRules) {
+          const escExe = (typeof CSS !== "undefined" && typeof CSS.escape === "function") ? CSS.escape(g.exe) : g.exe;
+          patchSegGroup(gamesList, "set-game-rule-tier", g.tier || "auto", `[data-exe="${escExe}"]`);
+        }
+      }
+    }
+
+    const aiMode = (s.settings && s.settings.aiMode) ? s.settings.aiMode : "efficiency";
+    patchSegGroup(content, "set-ai-mode", aiMode);
+
+    const idleSel = document.getElementById("idle-delay-select");
+    if (idleSel && document.activeElement !== idleSel) {
+      const target = String((s.settings && s.settings.idleDelaySecs != null) ? s.settings.idleDelaySecs : 120);
+      if (idleSel.value !== target) idleSel.value = target;
+    }
+  }
+
+  function patchSettingsPage(s) {
+    const content = document.getElementById("content-scroll");
+    if (!content) return;
+    const st = s.settings || {};
+    const caps = s.capabilities || {};
+    const about = s.about || {};
+    const isLight = resolvedThemeFor(s) === "light";
+
+    setHtmlIfChanged(document.getElementById("settings-notice-slot"), renderNoticeLine(s));
+
+    patchSegGroup(content, "set-island-behavior", st.islandBehavior || "hover");
+    patchSegGroup(content, "set-island-placement", st.islandPlacement || "bottomRight");
+    patchSwitchEl(content, "autoHideFullscreen", true, true);
+    patchSwitchEl(content, "livingPresence", st.livingPresence !== false, false);
+    patchSwitchEl(content, "fullscreenHotkey", !!st.fullscreenHotkeyEnabled, false);
+    syncHotkeyDomOnly();
+
+    patchSegGroup(content, "set-theme", st.theme || "system");
+    const activeAccentKey = VALID_ACCENTS.has(st.accent) ? st.accent : "arkeCopper";
+    const activeAccentObj = ACCENTS.find((a) => a.key === activeAccentKey) || ACCENTS[1];
+    setTextIfChanged(document.getElementById("settings-accent-label"), activeAccentObj.label);
+    content.querySelectorAll(".swatch[data-action='set-accent']").forEach((btn) => {
+      const obj = ACCENTS.find((a) => a.key === btn.dataset.value);
+      if (obj) btn.style.setProperty("--sw", isLight ? obj.light : obj.dark);
+      const pressed = btn.dataset.value === activeAccentKey ? "true" : "false";
+      if (btn.getAttribute("aria-pressed") !== pressed) btn.setAttribute("aria-pressed", pressed);
+    });
+    patchSegGroup(content, "set-glass", st.glass || "acrylic");
+    patchSegGroup(content, "set-thermal-preset", st.thermalPreset || "balanced76");
+
+    const dryLocked = !!st.dryRunLockedReason;
+    setTextIfChanged(document.getElementById("settings-dryrun-label"), s.mode === "live" ? "Dry run" : "Dry run (observe only)");
+    setTextIfChanged(
+      document.getElementById("settings-dryrun-sub"),
+      dryLocked
+        ? st.dryRunLockedReason
+        : (s.mode === "live"
+          ? "Live GPU control active. Turn on to restore stock and observe."
+          : "Simulate decisions without changing hardware limits.")
+    );
+    setHtmlIfChanged(
+      document.getElementById("settings-dryrun-actions"),
+      `${dryLocked && caps.adminStatus === "No"
+        ? `<button type="button" class="btn-outline" data-action="relaunch-elevated">Restart as admin</button>`
+        : ""}${s.mode === "live"
+        ? `<button type="button" class="btn-outline" data-action="restore-stock">Restore stock</button>`
+        : ""}`
+    );
+    patchSwitchEl(content, "dryRun", !!st.dryRun, dryLocked);
+
+    // About section
+    const version = about.version || "3.3.0";
+    const buildSha = (about.buildSha && about.buildSha !== "local") ? ` · ${about.buildSha}` : "";
+    setTextIfChanged(document.getElementById("about-version-label"), `Downshift v${version}${buildSha}`);
+    setTextIfChanged(document.getElementById("about-repo-label"), about.repo || "zacariec/downshift");
+
+    const status = about.updateStatus || "idle";
+    const latest = about.latestVersion || "";
+    const pct = (about.downloadProgress != null && isFinite(about.downloadProgress)) ? Math.round(about.downloadProgress) : 0;
+    const busy = status === "checking" || status === "downloading" || status === "verifying" || status === "installing";
+    let statusText = "Not checked yet";
+    let statusWarn = false;
+    if (status === "checking") statusText = "Checking…";
+    else if (status === "upToDate") statusText = "Up to date";
+    else if (status === "available") statusText = latest ? `Update available · v${latest}` : "Update available";
+    else if (status === "downloading") statusText = latest ? `Downloading v${latest}… ${pct}%` : `Downloading… ${pct}%`;
+    else if (status === "verifying") statusText = "Verifying…";
+    else if (status === "installing") statusText = "Installing…";
+    else if (status === "error") { statusText = about.error || "Update check failed."; statusWarn = true; }
+    if (about.error && status === "available") { statusText = about.error; statusWarn = true; }
+    if (!statusWarn && about.lastChecked && (status === "upToDate" || status === "available" || status === "idle")) {
+      statusText = `${statusText} · Checked ${about.lastChecked}`;
+    }
+    const updEl = document.getElementById("about-update-status");
+    if (updEl) {
+      updEl.classList.toggle("is-warn", statusWarn);
+      setTextIfChanged(updEl, statusText);
+    }
+    const releaseNotesBtn = about.releaseUrl
+      ? `<button type="button" class="btn-quiet" data-action="open-external-url" data-url="${esc(about.releaseUrl)}">Release notes</button>`
+      : "";
+    const primaryActionBtn = status === "available"
+      ? `<button type="button" class="btn-outline" data-action="install-update">Update &amp; restart</button>`
+      : `<button type="button" class="btn-outline" data-action="check-for-updates"${busy ? ` disabled aria-disabled="true"` : ""}>Check for updates</button>`;
+    setHtmlIfChanged(document.getElementById("about-update-ctrls"), `${releaseNotesBtn}${primaryActionBtn}`);
+    patchSwitchEl(content, "autoCheckUpdates", about.autoCheckUpdates !== false, false);
+
+    // Advanced disclosure (preserve open state)
+    const adv = document.getElementById("advanced-disclosure");
+    if (adv && adv.open !== ui.advancedOpen) adv.open = ui.advancedOpen;
+    const gpuNameEl = document.getElementById("cap-gpu-name");
+    if (gpuNameEl) {
+      gpuNameEl.style.display = caps.gpuName ? "" : "none";
+      setTextIfChanged(gpuNameEl, caps.gpuName || "");
+    }
+    setTextIfChanged(document.getElementById("cap-gpu-status"), caps.gpuStatus || "Unavailable");
+    setTextIfChanged(document.getElementById("cap-nvml-status"), caps.nvmlStatus || "Unavailable");
+    setTextIfChanged(document.getElementById("cap-etw-status"), caps.etwStatus || "Unavailable");
+    setTextIfChanged(document.getElementById("cap-pdh-status"), caps.pdhStatus || "Unavailable");
+    setTextIfChanged(document.getElementById("cap-epp-status"), caps.cpuEppStatus || "Observe only");
+    setTextIfChanged(document.getElementById("cap-admin-status"), caps.adminStatus || "No");
+    const prevEl = document.getElementById("cap-preview-status");
+    if (prevEl) {
+      prevEl.style.display = caps.sameScreenPreviewStatus ? "" : "none";
+      setTextIfChanged(prevEl, caps.sameScreenPreviewStatus || "");
+    }
+    setTextIfChanged(document.getElementById("cap-hotkey-status"), caps.hotkeyStatus || "Off");
+
+    patchSwitchEl(content, "p8SafeIdle", st.p8SafeIdle !== false, false);
+    patchSwitchEl(content, "nvencStreamBonus", !!st.nvencStreamBonus, false);
+    patchSwitchEl(content, "ioStabilityPack", !!st.ioStabilityPack, false);
+
+    const recSel = document.getElementById("wireless-receiver-select");
+    if (recSel && document.activeElement !== recSel) {
+      const target = String(st.wirelessReceiver || "None selected");
+      if (recSel.value !== target) recSel.value = target;
+    }
+  }
+
   function render(opts) {
     const s = ui.snap;
     const root = document.getElementById("app");
     if (!s || !root) return;
 
     const resetScroll = !!(opts && opts.resetScroll);
-    const prev = captureViewState();
     applyRootAttributes(s);
 
     // Thermal ceiling transition announcement (single polite announcement)
@@ -1497,13 +1891,54 @@
     }
     ui.lastClamped = nowClamped;
 
-    root.innerHTML = ui.surface === "tray" ? renderTray(s) : renderDashboard(s);
-    ui.lastRenderedPage = ui.surface === "tray" ? "tray" : ui.dashPage;
-
-    restoreViewState(prev, resetScroll);
-    if (ui.surface !== "tray" && ui.dashPage === "now") {
-      updateRungDetailText();
+    // 1. Mount surface shell ONCE (never destroy DOM on live snapshot ticks!).
+    if (ui.mountedSurface !== ui.surface || !root.firstElementChild) {
+      root.innerHTML = ui.surface === "tray" ? renderTray(s) : renderDashboard(s);
+      ui.mountedSurface = ui.surface;
+      ui.lastRenderedPage = ui.surface === "tray" ? "tray" : ui.dashPage;
+      if (ui.surface === "dashboard") {
+        const content = document.getElementById("content-scroll");
+        if (content) {
+          content.classList.add("page-enter");
+          if (resetScroll) {
+            content.scrollTop = 0;
+            content.scrollLeft = 0;
+          }
+        }
+        if (ui.dashPage === "now") updateRungDetailText();
+      }
+      return;
     }
+
+    // 2. Tray surface: surgical in-place patch only!
+    if (ui.surface === "tray") {
+      patchTray(s);
+      return;
+    }
+
+    // 3. Dashboard surface: replace #content-scroll ONLY on tab switch; else patch in place!
+    patchDashboardNav();
+    const content = document.getElementById("content-scroll");
+    if (!content) return;
+
+    if (ui.lastRenderedPage !== ui.dashPage) {
+      const html = ui.dashPage === "rules"
+        ? renderRulesPage(s)
+        : (ui.dashPage === "settings" ? renderSettingsPage(s) : renderNowPage(s));
+      content.innerHTML = html;
+      content.scrollTop = 0;
+      content.scrollLeft = 0;
+      content.classList.remove("page-enter");
+      void content.offsetWidth;
+      content.classList.add("page-enter");
+      ui.lastRenderedPage = ui.dashPage;
+      if (ui.dashPage === "now") updateRungDetailText();
+      return;
+    }
+
+    if (ui.dashPage === "rules") patchRulesPage(s);
+    else if (ui.dashPage === "settings") patchSettingsPage(s);
+    else patchNowPage(s);
   }
 
   // =========================================================================
@@ -1844,6 +2279,12 @@
       postCmd({ type: "setAiMode", mode: btn.dataset.value });
     } else if (act === "set-game-rule-tier") {
       postCmd({ type: "setGameRuleTier", exe: btn.dataset.exe, tier: btn.dataset.value });
+    } else if (act === "reset-learned-rung") {
+      postCmd({ type: "resetLearnedRung", exe: btn.dataset.exe });
+    } else if (act === "report-issue") {
+      postCmd({ type: "reportIssueWithLogs" });
+    } else if (act === "export-diagnostics") {
+      postCmd({ type: "exportDiagnostics" });
     } else if (act === "set-island-behavior") {
       postCmd({ type: "setIslandBehavior", behavior: btn.dataset.value });
     } else if (act === "set-island-placement") {

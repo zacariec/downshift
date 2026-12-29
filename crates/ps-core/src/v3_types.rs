@@ -704,6 +704,35 @@ pub struct ConstrainedTarget {
     pub blocked_reason: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum GovernorPhase {
+    #[default]
+    Idle,
+    Calibrating,
+    Cruising,
+    Upshifting,
+    Downshifting,
+    Stabilized,
+    ThermalLimit,
+    Locked,
+}
+
+impl GovernorPhase {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Idle => "",
+            Self::Calibrating => "Calibrating",
+            Self::Cruising => "Cruising",
+            Self::Upshifting => "Upshifting",
+            Self::Downshifting => "Downshifting",
+            Self::Stabilized => "Stabilized",
+            Self::ThermalLimit => "Thermal limit",
+            Self::Locked => "Locked",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GovernorDecision {
@@ -723,6 +752,14 @@ pub struct GovernorDecision {
     pub cpu_bottleneck_uncertain: bool,
     pub resolved_game_tier: Option<ResolvedGameTier>,
     pub tier_tentative: bool,
+    #[serde(default)]
+    pub phase: GovernorPhase,
+    #[serde(default)]
+    pub phase_label: String,
+    #[serde(default)]
+    pub target_fps: Option<f64>,
+    #[serde(default)]
+    pub learned_rung_update: Option<(String, u8)>,
     pub reason: String,
     pub dry_run_line: String,
 }
@@ -747,6 +784,10 @@ pub struct IslandSummary {
     pub is_dry_run: bool,
     pub is_clamped: bool,
     pub is_stabilized: bool,
+    #[serde(default)]
+    pub phase: GovernorPhase,
+    #[serde(default)]
+    pub phase_label: String,
     pub metric_text: String,
     pub stale: bool,
     pub reason: String,

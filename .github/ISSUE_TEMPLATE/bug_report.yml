@@ -1,0 +1,33 @@
+name: Bug report
+description: Report incorrect GPU shifting, telemetry, or UI behavior in Downshift
+title: "Bug report: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting an issue with Downshift!
+        If you clicked **Report issue** inside Downshift, a scrubbed summary is pre-filled below and a local JSON file was saved under `%LocalAppData%\Downshift\diagnostics\`.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: Describe what Downshift did and what you expected instead.
+      placeholder: e.g. While playing cs2.exe at 330 Hz, Downshift stayed on R4 instead of shifting down to R3...
+    validations:
+      required: false
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Scrubbed diagnostics
+      description: Automatically filled by Downshift (no username, paths, machine name, or GPU UUID). You may also drag-and-drop your exported JSON file here.
+      placeholder: Paste or attach diagnostics output here.
+    validations:
+      required: false
+  - type: textarea
+    id: notes
+    attributes:
+      label: Extra notes
+      description: Monitor setup, driver version, frame limiter (RTSS/in-game cap), or reproduction steps.
+    validations:
+      required: false

@@ -97,6 +97,44 @@ fn to_wide(s: &str) -> Vec<u16> {
     OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
 }
 
+fn copy_text_to_clipboard(hwnd: HWND, text: &str) -> bool {
+    use windows::Win32::Foundation::{GlobalFree, HANDLE};
+    use windows::Win32::System::DataExchange::{
+        CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
+    };
+    use windows::Win32::System::Memory::{
+        GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE,
+    };
+    const CF_UNICODETEXT: u32 = 13;
+
+    let wide = to_wide(text);
+    let byte_len = wide.len() * std::mem::size_of::<u16>();
+    unsafe {
+        if OpenClipboard(Some(hwnd)).is_err() {
+            return false;
+        }
+        let _ = EmptyClipboard();
+        let Ok(hmem) = GlobalAlloc(GMEM_MOVEABLE, byte_len) else {
+            let _ = CloseClipboard();
+            return false;
+        };
+        let ptr = GlobalLock(hmem) as *mut u16;
+        if ptr.is_null() {
+            let _ = GlobalFree(Some(hmem));
+            let _ = CloseClipboard();
+            return false;
+        }
+        std::ptr::copy_nonoverlapping(wide.as_ptr(), ptr, wide.len());
+        let _ = GlobalUnlock(hmem);
+        let ok = SetClipboardData(CF_UNICODETEXT, Some(HANDLE(hmem.0))).is_ok();
+        if !ok {
+            let _ = GlobalFree(Some(hmem));
+        }
+        let _ = CloseClipboard();
+        ok
+    }
+}
+
 pub fn read_windows_dark_mode() -> bool {
     let subkey = to_wide(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
     let val_name = to_wide("AppsUseLightTheme");
@@ -1345,6 +1383,76 @@ impl AppUi {
                         }
                     }
                 }
+                V3UiCommand::ReportIssueWithLogs => {
+                    let bundle = self.runtime.build_diagnostics_bundle();
+                    let saved_path =
+                        crate::diagnostics::export_diagnostics_file(self.runtime.store(), &bundle)
+                            .ok();
+                    let saved_name = saved_path
+                        .as_deref()
+                        .and_then(|p| p.file_name())
+                        .map(|n| n.to_string_lossy().to_string());
+                    let md = crate::diagnostics::format_markdown_report(
+                        &bundle,
+                        saved_name.as_deref(),
+                        24,
+                        24,
+                    );
+                    let copied = copy_text_to_clipboard(self.dashboard_hwnd, &md);
+                    let url = crate::diagnostics::format_github_issue_url(
+                        &bundle,
+                        saved_name.as_deref(),
+                    );
+                    if crate::updater::is_allowed_external_url(&url) {
+                        let verb = to_wide("open");
+                        let url_w = to_wide(&url);
+                        unsafe {
+                            let _ = ShellExecuteW(
+                                None,
+                                PCWSTR(verb.as_ptr()),
+                                PCWSTR(url_w.as_ptr()),
+                                PCWSTR::null(),
+                                PCWSTR::null(),
+                                SW_SHOWNORMAL,
+                            );
+                        }
+                    }
+                    let msg = match (saved_name, copied) {
+                        (Some(f), true) => format!("Opened GitHub issue · saved {f} & copied summary."),
+                        (Some(f), false) => format!("Opened GitHub issue · saved {f}."),
+                        (None, true) => "Opened GitHub issue · copied scrubbed summary.".into(),
+                        (None, false) => "Opened GitHub issue.".into(),
+                    };
+                    self.runtime.set_notice(msg, false, 10);
+                }
+                V3UiCommand::ExportDiagnostics => {
+                    let bundle = self.runtime.build_diagnostics_bundle();
+                    match crate::diagnostics::export_diagnostics_file(self.runtime.store(), &bundle) {
+                        Ok(path) => {
+                            let dir = self.runtime.diagnostics_dir();
+                            let verb = to_wide("explore");
+                            let dir_w = to_wide(&dir.to_string_lossy());
+                            unsafe {
+                                let _ = ShellExecuteW(
+                                    None,
+                                    PCWSTR(verb.as_ptr()),
+                                    PCWSTR(dir_w.as_ptr()),
+                                    PCWSTR::null(),
+                                    PCWSTR::null(),
+                                    SW_SHOWNORMAL,
+                                );
+                            }
+                            let fname = path
+                                .file_name()
+                                .map(|n| n.to_string_lossy().to_string())
+                                .unwrap_or_else(|| "diagnostics.json".into());
+                            self.runtime.set_notice(format!("Saved logs to {fname}."), false, 10);
+                        }
+                        Err(e) => {
+                            self.runtime.set_notice(format!("Could not save logs: {e}"), true, 10);
+                        }
+                    }
+                }
                 other => {
                     let is_island_off = matches!(
                         other,
@@ -1477,7 +1585,7 @@ impl AppUi {
         let mode_ok = snap.mode == "observeOnly" && snap.rung.is_dry_run && snap.settings.dry_run;
 
         println!(
-            "v3.2 smoke: tray={tray_ok}, popover_wv={pop_ok}, dashboard_wv={dash_ok}, dot_bmp={dot_ok}, pill_bmp={pill_ok}, hotkey_default_off={hotkey_off_ok}, observe_only={mode_ok}"
+            "v3.3 smoke: tray={tray_ok}, popover_wv={pop_ok}, dashboard_wv={dash_ok}, dot_bmp={dot_ok}, pill_bmp={pill_ok}, hotkey_default_off={hotkey_off_ok}, observe_only={mode_ok}"
         );
         println!(
             "GPU={} ({}) | NVML={} | PDH={} | ETW={} | Displays={} | Workload={} | Rung=R{}",

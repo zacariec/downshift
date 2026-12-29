@@ -41,7 +41,8 @@ pub use v3_thermal::ThermalGuard as V3ThermalGuard;
 pub use v3_types::{
     derive_rungs, AccentColor, AiMode, ConstrainedTarget, ControlMode, DecisionLogEntry,
     DeviceCapabilities, DisplayInfo, ForegroundContext, FpsQuality, GameSessionKey, GameTier,
-    GlassMaterial, GovernorDecision, GpuVendor, IslandBehavior, IslandPlacement, IslandSummary,
-    NormalizedRung, Observation, PciBusId, ResolvedGameTier, RungIntent, SignalQuality,
-    ThemeMode, ThermalPreset, WorkloadKind, WorkloadSignal, WorkloadState, V3_SCHEMA_VERSION,
+    GlassMaterial, GovernorDecision, GovernorPhase, GpuVendor, IslandBehavior, IslandPlacement,
+    IslandSummary, NormalizedRung, Observation, PciBusId, ResolvedGameTier, RungIntent,
+    SignalQuality, ThemeMode, ThermalPreset, WorkloadKind, WorkloadSignal, WorkloadState,
+    V3_SCHEMA_VERSION,
 };

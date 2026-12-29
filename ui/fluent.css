@@ -1,5 +1,5 @@
 /* =========================================================================
-   Downshift v3.2 — Arke Layout & Component Styles
+   Downshift v3.3 — Arke Layout & Component Styles
    Strict no-slop discipline:
    - Single translucent frame around opaque charcoal / alabaster paper
    - 1px hairlines between rows and readings (no nested glass-on-glass cards)
@@ -201,7 +201,88 @@ select option {
   border-radius: var(--r-pill);
   background: var(--signal);
   flex-shrink: 0;
-  transition: background-color var(--dur-fast) linear;
+  transition: background-color 220ms var(--ease-arke);
+}
+
+@keyframes arke-calibrating {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.45; }
+}
+
+[data-phase="calibrating"] .led {
+  animation: arke-calibrating 1.8s ease-in-out infinite;
+}
+
+@keyframes arke-page-enter {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.page-enter {
+  animation: arke-page-enter 160ms var(--ease-arke) both;
+}
+
+.phase-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: var(--r-pill);
+  border: 1px solid var(--line-strong);
+  font-family: var(--font-text);
+  font-size: 11.5px;
+  font-weight: 500;
+  letter-spacing: 0;
+  color: var(--sub);
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: opacity 160ms var(--ease-arke), color 160ms var(--ease-arke), border-color 160ms var(--ease-arke);
+}
+
+.phase-badge.is-hidden {
+  opacity: 0;
+  pointer-events: none;
+  padding: 0;
+  border-width: 0;
+  width: 0;
+  overflow: hidden;
+  margin: 0;
+}
+
+.phase-badge[data-phase="calibrating"] {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+}
+
+.phase-badge[data-phase="thermalLimit"] {
+  color: var(--signal-attention);
+  border-color: color-mix(in srgb, var(--signal-attention) 50%, transparent);
+}
+
+.phase-badge[data-phase="upshifting"],
+.phase-badge[data-phase="downshifting"] {
+  color: var(--ink);
+}
+
+.learned-chip {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 7px;
+  margin-left: 8px;
+  border-radius: var(--r-pill);
+  background: var(--wash);
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--sub);
+  white-space: nowrap;
+  vertical-align: middle;
 }
 
 [data-hold="yes"] .led {
@@ -260,6 +341,7 @@ select option {
   color: var(--sub);
   font-size: var(--fs-compact);
   font-weight: 400;
+  transition: background-color var(--dur-fast) var(--ease-arke), color var(--dur-fast) var(--ease-arke), box-shadow var(--dur-fast) var(--ease-arke);
 }
 
 .seg button:hover:not(:disabled):not([aria-pressed="true"]) {
@@ -307,8 +389,13 @@ select option {
   background: var(--raised);
   box-shadow: var(--elev-thumb);
   transform: translateX(calc(var(--thumb-pos) * (100% + 2px)));
-  transition: transform var(--dur-thumb) var(--ease-spring);
+  transition: transform var(--dur-thumb) var(--ease-spring), background-color var(--dur-fast) var(--ease-arke), box-shadow var(--dur-fast) var(--ease-arke);
   pointer-events: none;
+}
+
+.rung-thumb.is-sim-thumb {
+  background: transparent;
+  box-shadow: inset 0 0 0 1.5px var(--accent);
 }
 
 .rung-thumb::after {

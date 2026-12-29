@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod assets;
+mod diagnostics;
 mod hotkey;
 mod ipc;
 mod island;

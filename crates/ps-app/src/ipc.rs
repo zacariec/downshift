@@ -2,8 +2,8 @@
 //! All JSON keys use `camelCase`.
 
 use ps_core::{
-    AccentColor, AiMode, ControlMode, FpsQuality, GameTier, GlassMaterial, IslandBehavior,
-    IslandPlacement, ThemeMode, ThermalPreset, WorkloadKind, WorkloadSignal,
+    AccentColor, AiMode, ControlMode, FpsQuality, GameTier, GlassMaterial, GovernorPhase,
+    IslandBehavior, IslandPlacement, ThemeMode, ThermalPreset, WorkloadKind, WorkloadSignal,
 };
 use serde::{Deserialize, Serialize};
 
@@ -46,6 +46,9 @@ pub struct UiRungState {
     pub is_dry_run: bool,
     pub is_clamped: bool,
     pub is_stabilized: bool,
+    pub phase: GovernorPhase,
+    pub phase_label: String,
+    pub target_fps: Option<f64>,
     pub reason: String,
     pub dry_run_line: String,
     pub rungs: Vec<UiRungItem>,
@@ -93,6 +96,7 @@ pub struct UiGameRuleRow {
     pub exe: String,
     pub tier: GameTier,
     pub hint: Option<String>,
+    pub learned_rung: Option<u8>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -239,6 +243,11 @@ pub enum V3UiCommand {
     OpenExternalUrl {
         url: String,
     },
+    ReportIssueWithLogs,
+    ExportDiagnostics,
+    ResetLearnedRung {
+        exe: String,
+    },
     SetAdvancedOption {
         key: String,
         value: serde_json::Value,
@@ -284,6 +293,9 @@ mod tests {
             r#"{"type":"installUpdate"}"#,
             r#"{"type":"setAutoCheckUpdates","enabled":true}"#,
             r#"{"type":"openExternalUrl","url":"https://github.com/zacariec/downshift"}"#,
+            r#"{"type":"reportIssueWithLogs"}"#,
+            r#"{"type":"exportDiagnostics"}"#,
+            r#"{"type":"resetLearnedRung","exe":"cs2.exe"}"#,
             r#"{"type":"setAdvancedOption","key":"p8SafeIdle","value":true}"#,
             r#"{"type":"setAdvancedOption","key":"wirelessReceiver","value":"USB receiver 1"}"#,
             r#"{"type":"openDashboard","page":"settings"}"#,
@@ -325,6 +337,9 @@ mod tests {
                 is_dry_run: true,
                 is_clamped: false,
                 is_stabilized: false,
+                phase: GovernorPhase::Calibrating,
+                phase_label: "Calibrating".into(),
+                target_fps: Some(313.5),
                 reason: "Observing.".into(),
                 dry_run_line: "Dry run · observing without changing clocks".into(),
                 rungs: vec![],
@@ -376,7 +391,7 @@ mod tests {
                 wireless_receiver: "None selected".into(),
             },
             about: UiAbout {
-                version: "3.2.1".into(),
+                version: "3.3.0".into(),
                 build_sha: "local".into(),
                 repo: "zacariec/downshift".into(),
                 repo_url: "https://github.com/zacariec/downshift".into(),
@@ -406,7 +421,10 @@ mod tests {
         assert_eq!(v["settings"]["thermalPreset"], "balanced76");
         assert_eq!(v["settings"]["aiMode"], "efficiency");
         assert_eq!(v["capabilities"]["sameScreenPreviewStatus"], "Borderless only (verified paths)");
-        assert_eq!(v["about"]["version"], "3.2.1");
+        assert_eq!(v["about"]["version"], "3.3.0");
+        assert_eq!(v["rung"]["phase"], "calibrating");
+        assert_eq!(v["rung"]["phaseLabel"], "Calibrating");
+        assert_eq!(v["rung"]["targetFps"], 313.5);
         assert_eq!(v["about"]["repo"], "zacariec/downshift");
         assert_eq!(v["about"]["updateStatus"], "idle");
         assert_eq!(v["about"]["autoCheckUpdates"], true);

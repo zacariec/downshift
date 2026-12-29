@@ -13,7 +13,9 @@
 //!   `200 ms` dwell with `<= 3 DIP` travel; zero outer proximity hooks, zero polling, zero frame
 //!   timers at rest. Immediate `SW_HIDE` on fullscreen detection (no fade over games).
 
-use ps_core::{DisplayInfo, IslandBehavior, IslandPlacement, IslandSummary, WorkloadSignal};
+use ps_core::{
+    DisplayInfo, GovernorPhase, IslandBehavior, IslandPlacement, IslandSummary, WorkloadSignal,
+};
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 use windows::core::PCWSTR;
@@ -237,7 +239,7 @@ pub fn signal_rgb(signal: WorkloadSignal) -> (u8, u8, u8) {
 
 /// Compact pill text for the `244 × 32 DIP` fullscreen preview.
 pub fn format_preview_line(summary: &IslandSummary) -> String {
-    let mut parts: Vec<&str> = Vec::with_capacity(4);
+    let mut parts: Vec<&str> = Vec::with_capacity(5);
     parts.push(&summary.rung_code);
     let metric = summary.metric_text.trim();
     if !metric.is_empty() {
@@ -249,6 +251,8 @@ pub fn format_preview_line(summary: &IslandSummary) -> String {
         parts.push("stale");
     } else if summary.is_clamped {
         parts.push("limit");
+    } else if summary.phase == GovernorPhase::Calibrating {
+        parts.push("calibrating");
     } else if summary.is_dry_run {
         parts.push("dry run");
     }

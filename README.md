@@ -8,13 +8,14 @@ Adaptive Windows GPU and workload tuner written in Rust with native Win32/WebVie
 - **Six normalized performance rungs (`R0`–`R5`):**
   - `R0` Idle quiet (releases clock locks for P8 deep idle)
   - `R1` Cool (desktop & media playback)
-  - `R2` Balanced, `R3` Efficiency, `R4` High (FPS-targeted adaptive stepping for Smooth and Heavy games)
-  - `R5` Unlocked (full default envelope; Competitive games unlock immediately to `R5` on entry and stay hands-off mid-match while respecting the thermal ceiling)
+  - `R2` Balanced, `R3` Efficiency, `R4` High (smart refresh-rate-targeted transmission across all displays with visible `Calibrating` / `Cruising` states, inverse-redline downshifting with bounce-back protection, and per-game learned gears)
+  - `R5` Unlocked (full default envelope; optional per-game **Competitive** rule locks `R5` hands-off mid-match while respecting the thermal ceiling)
 - **Resilient ETW DXGI FPS tracking:** Uses dedicated real-time buffers (`128 KB × 32..128`), kernel Event ID filtering (`Present_Start` `42` & `PresentMPO_Start` `55`), delta-based loss recovery (`Lost → Warming → Qualified` after Alt+Tab bursts), a 16k-event ring buffer, and active swap-chain selection.
 - **Safety-first live NVML control:**
   - Runs strictly read-only when unelevated, under `--read-only`, or in `--smoke`.
   - Elevated runs unlock live control with a user-toggleable **Dry run** switch and a hard thermal ceiling (`Cool 72°C`, `Balanced 76°C`, `High 80°C`) that wins even over Manual mode.
   - Crash recovery journal (`%LocalAppData%\Downshift\v3-journal.json`) verifies boot stamp, GPU UUID/PCI identity, and external-tuner ownership before restoring stock baselines.
+- **Scrubbed flight recorder & GitHub issue reports (`Settings → About`):** Keeps a rolling 15-minute in-memory trace with usernames, folder paths, and GPU UUIDs automatically stripped; **Report issue** copies a compact Markdown summary, saves a local JSON trace, and opens a pre-filled GitHub bug report.
 - **Built-in OTA updates (`Settings → About`):** Checks GitHub Releases (`zacariec/downshift`) over HTTPS via WinHTTP with strict host-allowlisted redirects, mandatory `SHA256SUMS.txt` + PE header verification, automatic GPU stock restoration before binary swap, rollback on error, and zero-prompt restart.
 
 ## Quick start

@@ -4,7 +4,7 @@ use crate::v3_types::{
 };
 use std::collections::BTreeMap;
 
-const GAME_ENTER_MS: u64 = 3_000;
+const GAME_ENTER_MS: u64 = 1_000;
 const GAME_FOCUS_GRACE_MS: u64 = 8_000;
 const AI_ENTER_MS: u64 = 2_000;
 const AI_EXIT_HOLD_MS: u64 = 15_000;
@@ -64,17 +64,16 @@ pub fn is_known_ai_hint(exe: &str) -> bool {
 }
 
 /// Suggest a game tier from monitor refresh rate.
-/// - `>= 239 Hz` -> `Competitive` (definitive display suggestion)
-/// - `100..239 Hz` -> `Smooth` (definitive display suggestion)
+/// All displays >= 100 Hz use smart refresh-rate-targeted `Smooth` shifting in Auto mode.
+/// `GameTier::Competitive` is strictly an explicit per-game user override in Rules.
+/// - `>= 100 Hz` -> `Smooth` (definitive display suggestion)
 /// - `50..100 Hz` (covers 60/75/90/99.9 Hz) -> `Smooth` (**tentative** only; never auto-promotes Heavy)
 /// - Unknown / `< 50 Hz` -> `None` (no FPS target invented)
 pub fn suggest_tier_from_refresh(refresh_hz: Option<f64>) -> (Option<ResolvedGameTier>, bool) {
     let Some(hz) = refresh_hz.filter(|v| v.is_finite() && *v > 0.0) else {
         return (None, false);
     };
-    if hz >= 239.0 {
-        (Some(ResolvedGameTier::Competitive), false)
-    } else if hz >= 100.0 {
+    if hz >= 100.0 {
         (Some(ResolvedGameTier::Smooth), false)
     } else if hz >= 50.0 {
         (Some(ResolvedGameTier::Smooth), true)
@@ -91,6 +90,7 @@ pub struct WorkloadClassifier {
     last_now_ms: Option<u64>,
     state: WorkloadState,
     exit_hold_since_ms: Option<u64>,
+    last_game_session_key: Option<GameSessionKey>,
 }
 
 impl WorkloadClassifier {
@@ -100,6 +100,7 @@ impl WorkloadClassifier {
             last_now_ms: None,
             state: WorkloadState::default(),
             exit_hold_since_ms: None,
+            last_game_session_key: None,
         }
     }
 
@@ -115,6 +116,7 @@ impl WorkloadClassifier {
         self.last_now_ms = None;
         self.state = WorkloadState::default();
         self.exit_hold_since_ms = None;
+        self.last_game_session_key = None;
     }
 
     pub fn step(
@@ -165,7 +167,10 @@ impl WorkloadClassifier {
         let has_game_fps =
             obs.fps_quality == FpsQuality::Qualified && obs.fps_p50.unwrap_or(0.0) >= 15.0;
         let has_game_load = fg_3d >= 20.0 || has_game_fps;
-        let game_context = obs.foreground.is_fullscreen_candidate || explicitly_tagged_game;
+        let game_context = obs.foreground.is_fullscreen_candidate
+            || explicitly_tagged_game
+            || has_game_fps
+            || fg_3d >= 35.0;
         let game_evidence = !obs.foreground.is_own_or_shell
             && !obs.foreground.is_minimized
             && !obs.foreground.is_cloaked
@@ -246,19 +251,15 @@ impl WorkloadClassifier {
         if prev_kind == WorkloadKind::Game {
             let same_session = self.state.session_key.is_some()
                 && self.state.session_key == current_session_key;
-            if same_session && game_evidence {
+            if same_session
+                && !obs.foreground.is_minimized
+                && !obs.foreground.is_cloaked
+                && !media_excluded
+            {
                 self.state.in_focus_grace = false;
                 self.state.focus_lost_since_ms = None;
                 self.exit_hold_since_ms = None;
-                self.update_game_tier_suggestion(obs, user_tag);
-                self.refresh_presentation(obs);
-                return self.state.clone();
-            }
-            // Also stay in Game if same session stays foreground with momentary resize/no-FPS gap.
-            if same_session && (obs.fps_resize_gap || has_game_load) && !media_excluded {
-                self.state.in_focus_grace = false;
-                self.state.focus_lost_since_ms = None;
-                self.exit_hold_since_ms = None;
+                self.last_game_session_key = current_session_key.clone();
                 self.update_game_tier_suggestion(obs, user_tag);
                 self.refresh_presentation(obs);
                 return self.state.clone();
@@ -319,7 +320,8 @@ impl WorkloadClassifier {
             self.state.pending_since_ms = None;
             self.exit_hold_since_ms = None;
             if candidate == WorkloadKind::Game {
-                self.state.session_key = current_session_key;
+                self.state.session_key = current_session_key.clone();
+                self.last_game_session_key = current_session_key;
                 self.update_game_tier_suggestion(obs, user_tag);
             }
             self.refresh_presentation(obs);
@@ -338,7 +340,11 @@ impl WorkloadClassifier {
         // Higher-priority evidence ALWAYS preempts lower exit holds!
         if priority(candidate) > priority(cur) {
             self.exit_hold_since_ms = None;
+            let returning_same_game = candidate == WorkloadKind::Game
+                && self.last_game_session_key.is_some()
+                && self.last_game_session_key == current_session_key;
             let enter_ms = match candidate {
+                WorkloadKind::Game if returning_same_game => 0,
                 WorkloadKind::Game => GAME_ENTER_MS,
                 WorkloadKind::LocalAi => AI_ENTER_MS,
                 WorkloadKind::Media => MEDIA_ENTER_MS,
@@ -357,7 +363,8 @@ impl WorkloadClassifier {
                 self.state.pending_kind = None;
                 self.state.pending_since_ms = None;
                 if candidate == WorkloadKind::Game {
-                    self.state.session_key = current_session_key;
+                    self.state.session_key = current_session_key.clone();
+                    self.last_game_session_key = current_session_key;
                     self.update_game_tier_suggestion(obs, user_tag);
                 }
             }
