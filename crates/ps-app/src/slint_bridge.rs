@@ -444,7 +444,41 @@ pub fn thermal_preset_str(p: ThermalPreset) -> &'static str {
         ThermalPreset::Cool72 => "cool72",
         ThermalPreset::Balanced76 => "balanced76",
         ThermalPreset::High80 => "high80",
+        ThermalPreset::Open => "open",
     }
+}
+
+pub fn format_thermal_ui(
+    preset: ThermalPreset,
+    gpu_target_c: Option<f64>,
+    gpu_slowdown_c: Option<f64>,
+) -> (String, String, String, String) {
+    let cool = ThermalPreset::Cool72
+        .resolve_thresholds(gpu_target_c, gpu_slowdown_c)
+        .map(|t| format!("Cool {:.0}°C", t.r4_c))
+        .unwrap_or_else(|| "Cool".into());
+    let bal = ThermalPreset::Balanced76
+        .resolve_thresholds(gpu_target_c, gpu_slowdown_c)
+        .map(|t| format!("Balanced {:.0}°C", t.r4_c))
+        .unwrap_or_else(|| "Balanced".into());
+    let high = ThermalPreset::High80
+        .resolve_thresholds(gpu_target_c, gpu_slowdown_c)
+        .map(|t| format!("High {:.0}°C", t.r4_c))
+        .unwrap_or_else(|| "High".into());
+    let detected = match (gpu_target_c, gpu_slowdown_c) {
+        (Some(t), Some(s)) => format!(" · GPU target {t:.0}°C / slowdown {s:.0}°C"),
+        (Some(t), None) => format!(" · GPU target {t:.0}°C"),
+        (None, Some(s)) => format!(" · GPU slowdown {s:.0}°C"),
+        (None, None) => String::new(),
+    };
+    let caption = match preset.resolve_thresholds(gpu_target_c, gpu_slowdown_c) {
+        None => format!("Open: VBIOS only · auto downshift stays active{detected}"),
+        Some(t) => format!(
+            "R4 {:.0}°C · R3 {:.0}°C · R2 {:.0}°C · R1 {:.0}°C{detected}",
+            t.r4_c, t.r3_c, t.r2_c, t.r1_c
+        ),
+    };
+    (cool, bal, high, caption)
 }
 
 pub fn idle_delay_label(seconds: u64) -> &'static str {
@@ -1024,9 +1058,18 @@ pub fn sync_dashboard(
     dash.set_glass_pref(SharedString::from(glass_str(snap.settings.glass)));
 
     // Settings — Safety
+    let (cool_lbl, bal_lbl, high_lbl, therm_caption) = format_thermal_ui(
+        snap.settings.thermal_preset,
+        snap.capabilities.thermal_target_c,
+        snap.capabilities.thermal_slowdown_c,
+    );
     dash.set_thermal_preset(SharedString::from(thermal_preset_str(
         snap.settings.thermal_preset,
     )));
+    dash.set_thermal_cool_label(SharedString::from(cool_lbl));
+    dash.set_thermal_balanced_label(SharedString::from(bal_lbl));
+    dash.set_thermal_high_label(SharedString::from(high_lbl));
+    dash.set_thermal_caption(SharedString::from(therm_caption));
     let dry_locked = snap.settings.dry_run_locked_reason.is_some();
     dash.set_dry_run_setting(snap.settings.dry_run);
     dash.set_dry_run_locked(dry_locked);
@@ -1169,6 +1212,7 @@ pub fn parse_thermal_preset(s: &str) -> ThermalPreset {
     match s {
         "cool72" => ThermalPreset::Cool72,
         "high80" => ThermalPreset::High80,
+        "open" => ThermalPreset::Open,
         _ => ThermalPreset::Balanced76,
     }
 }
@@ -1195,6 +1239,10 @@ pub fn wire_callbacks(
     {
         let d = dispatch.clone();
         tray.on_dismiss(move || d(V3UiCommand::DismissPopover));
+    }
+    {
+        let d = dispatch.clone();
+        tray.on_quit_app(move || d(V3UiCommand::QuitApp));
     }
     {
         let d = dispatch.clone();
@@ -1666,7 +1714,7 @@ mod tests {
     #[test]
     fn update_status_summary_handles_states() {
         let mut about = UiAbout {
-            version: "3.5.0".into(),
+            version: "3.6.0".into(),
             build_sha: "local".into(),
             repo: "zacariec/downshift".into(),
             repo_url: "https://github.com/zacariec/downshift".into(),
@@ -1714,5 +1762,34 @@ mod tests {
                 DEFAULT_HOTKEY_LABEL.into()
             )
         );
+    }
+
+    #[test]
+    fn v36_thermal_preset_roundtrip_and_dynamic_labels() {
+        assert_eq!(thermal_preset_str(ThermalPreset::Open), "open");
+        assert_eq!(parse_thermal_preset("open"), ThermalPreset::Open);
+        assert_eq!(parse_thermal_preset("cool72"), ThermalPreset::Cool72);
+        assert_eq!(parse_thermal_preset("balanced76"), ThermalPreset::Balanced76);
+        assert_eq!(parse_thermal_preset("high80"), ThermalPreset::High80);
+
+        let (cool, bal, high, cap) =
+            format_thermal_ui(ThermalPreset::Balanced76, Some(83.0), Some(93.0));
+        assert_eq!(cool, "Cool 76°C");
+        assert_eq!(bal, "Balanced 80°C");
+        assert_eq!(high, "High 83°C");
+        assert_eq!(
+            cap,
+            "R4 80°C · R3 83°C · R2 86°C · R1 89°C · GPU target 83°C / slowdown 93°C"
+        );
+
+        let (_, _, _, open_cap) =
+            format_thermal_ui(ThermalPreset::Open, Some(83.0), Some(93.0));
+        assert_eq!(
+            open_cap,
+            "Open: VBIOS only · auto downshift stays active · GPU target 83°C / slowdown 93°C"
+        );
+
+        let (_, _, _, no_hw_cap) = format_thermal_ui(ThermalPreset::Open, None, None);
+        assert_eq!(no_hw_cap, "Open: VBIOS only · auto downshift stays active");
     }
 }

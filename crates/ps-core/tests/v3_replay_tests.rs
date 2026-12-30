@@ -783,9 +783,16 @@ fn counterexample_thermal_ceiling_wins_over_manual_stale_temp_and_r0_release() {
     let rungs = derive_rungs(&caps);
     let mut thermal = V3ThermalGuard::new(ThermalPreset::Balanced76);
 
-    // Hit 80°C -> ceiling R2 active.
-    let mut hot = quiet_obs(1_000, 0);
-    hot.gpu_temp_c = Some(80.0);
+    // Default fallback target 83 / slowdown 93 -> Balanced76 is 80/83/86/89.
+    // Hit 80°C -> ceiling R4 active first (4-step ladder, NOT R3!).
+    let mut warm = quiet_obs(1_000, 0);
+    warm.gpu_temp_c = Some(80.0);
+    thermal.update(&warm);
+    assert_eq!(thermal.active_ceiling_rung(), Some(4));
+
+    // Hit 86°C -> ceiling R2 active.
+    let mut hot = quiet_obs(1_200, 0);
+    hot.gpu_temp_c = Some(86.0);
     thermal.update(&hot);
     assert_eq!(thermal.active_ceiling_rung(), Some(2));
 
@@ -808,7 +815,7 @@ fn counterexample_thermal_ceiling_wins_over_manual_stale_temp_and_r0_release() {
     let c_stale = thermal.constrain(5, 20_000, &rungs, 2);
     assert_eq!(c_stale.rung, 2);
     assert!(c_stale.protection_unavailable);
-    assert_eq!(thermal.peak_temp_c(), Some(80.0));
+    assert_eq!(thermal.peak_temp_c(), Some(86.0));
 }
 
 #[test]
@@ -1485,4 +1492,312 @@ fn v35_idle_model_sitting_in_vram_stays_on_desktop_r1() {
     assert_eq!(w.observed_kind, WorkloadKind::Desktop);
     let d = gov.evaluate(&idle_model, &w, &cfg, &rungs, &mut thermal, Some(1));
     assert_eq!(d.effective_rung, 1);
+}
+
+#[test]
+fn v36_card_derived_thermal_thresholds_and_backward_compat() {
+    use ps_core::ThermalThresholds;
+
+    // RTX 3080 Ti (target 83°C / slowdown 93°C)
+    assert_eq!(
+        ThermalPreset::Cool72.resolve_thresholds(Some(83.0), Some(93.0)),
+        Some(ThermalThresholds {
+            r4_c: 76.0,
+            r3_c: 79.0,
+            r2_c: 82.0,
+            r1_c: 85.0,
+        })
+    );
+    assert_eq!(
+        ThermalPreset::Balanced76.resolve_thresholds(Some(83.0), Some(93.0)),
+        Some(ThermalThresholds {
+            r4_c: 80.0,
+            r3_c: 83.0,
+            r2_c: 86.0,
+            r1_c: 89.0,
+        })
+    );
+    assert_eq!(
+        ThermalPreset::High80.resolve_thresholds(Some(83.0), Some(93.0)),
+        Some(ThermalThresholds {
+            r4_c: 83.0,
+            r3_c: 86.0,
+            r2_c: 89.0,
+            r1_c: 91.0,
+        })
+    );
+
+    // Laptop GPU (target 87°C / slowdown 97°C)
+    assert_eq!(
+        ThermalPreset::Cool72.resolve_thresholds(Some(87.0), Some(97.0)),
+        Some(ThermalThresholds {
+            r4_c: 80.0,
+            r3_c: 83.0,
+            r2_c: 86.0,
+            r1_c: 89.0,
+        })
+    );
+    assert_eq!(
+        ThermalPreset::Balanced76.resolve_thresholds(Some(87.0), Some(97.0)),
+        Some(ThermalThresholds {
+            r4_c: 84.0,
+            r3_c: 87.0,
+            r2_c: 90.0,
+            r1_c: 93.0,
+        })
+    );
+    assert_eq!(
+        ThermalPreset::High80.resolve_thresholds(Some(87.0), Some(97.0)),
+        Some(ThermalThresholds {
+            r4_c: 87.0,
+            r3_c: 90.0,
+            r2_c: 93.0,
+            r1_c: 95.0,
+        })
+    );
+
+    // Fallback when hardware thresholds are unavailable (defaults to 83 / 93)
+    assert_eq!(
+        ThermalPreset::Balanced76.resolve_thresholds(None, None),
+        ThermalPreset::Balanced76.resolve_thresholds(Some(83.0), Some(93.0))
+    );
+
+    // Open disables software thermal clamping
+    assert_eq!(ThermalPreset::Open.resolve_thresholds(Some(83.0), Some(93.0)), None);
+    assert_eq!(ThermalPreset::Open.resolve_thresholds(None, None), None);
+
+    // Serde names preserved + Open serialized as "open"
+    assert_eq!(serde_json::to_string(&ThermalPreset::Cool72).unwrap(), r#""cool72""#);
+    assert_eq!(serde_json::to_string(&ThermalPreset::Balanced76).unwrap(), r#""balanced76""#);
+    assert_eq!(serde_json::to_string(&ThermalPreset::High80).unwrap(), r#""high80""#);
+    assert_eq!(serde_json::to_string(&ThermalPreset::Open).unwrap(), r#""open""#);
+
+    // Backward-compatible DeviceCapabilities deserialization without thermal fields
+    let raw_caps = r#"{
+        "vendor": "nvidia",
+        "name": "Test GPU",
+        "uuid": "GPU-1",
+        "index": 0,
+        "pciBus": null,
+        "adapterLuid": null,
+        "driverGeneration": null,
+        "isLaptopOrIntegrated": false,
+        "minPowerMw": 100000,
+        "defaultPowerMw": 300000,
+        "maxPowerMw": 350000,
+        "currentPowerLimitMw": 300000,
+        "minClockMhz": 210,
+        "maxClockMhz": 2100,
+        "vramTotalMb": 12288,
+        "canQueryTemp": true,
+        "canQueryPower": true,
+        "canQueryClock": true,
+        "canQueryUtil": true,
+        "canQueryPstate": true,
+        "canSetPowerLimit": false,
+        "canLockClocks": false
+    }"#;
+    let parsed: DeviceCapabilities = serde_json::from_str(raw_caps).unwrap();
+    assert_eq!(parsed.thermal_target_c, None);
+    assert_eq!(parsed.thermal_slowdown_c, None);
+}
+
+#[test]
+fn v36_four_step_thermal_ladder_tighten_and_hysteresis_relax() {
+    let caps = rtx_5090_caps();
+    let rungs = derive_rungs(&caps);
+    let mut thermal = V3ThermalGuard::new(ThermalPreset::Balanced76);
+    thermal.set_gpu_thermal_limits(Some(83.0), Some(93.0)); // 80 / 83 / 86 / 89
+
+    let mut obs = quiet_obs(0, 0);
+    obs.gpu_temp_c = Some(79.0);
+    thermal.update(&obs);
+    assert_eq!(thermal.active_ceiling_rung(), None);
+
+    // 80°C clamps R5 -> R4 first (NOT R3!)
+    obs.now_ms = 1_000;
+    obs.gpu_temp_c = Some(80.0);
+    thermal.update(&obs);
+    assert_eq!(thermal.active_ceiling_rung(), Some(4));
+    assert_eq!(thermal.constrain(5, 1_000, &rungs, 5).rung, 4);
+
+    // Tighten step by step: R4 -> R3 (83) -> R2 (86) -> R1 (89)
+    obs.now_ms = 2_000;
+    obs.gpu_temp_c = Some(83.0);
+    thermal.update(&obs);
+    assert_eq!(thermal.active_ceiling_rung(), Some(3));
+
+    obs.now_ms = 3_000;
+    obs.gpu_temp_c = Some(86.0);
+    thermal.update(&obs);
+    assert_eq!(thermal.active_ceiling_rung(), Some(2));
+
+    obs.now_ms = 4_000;
+    obs.gpu_temp_c = Some(89.0);
+    thermal.update(&obs);
+    assert_eq!(thermal.active_ceiling_rung(), Some(1));
+
+    // Drop well below all thresholds: must relax ONE rung at a time after 15_000 ms each!
+    obs.now_ms = 10_000;
+    obs.gpu_temp_c = Some(70.0);
+    thermal.update(&obs);
+    assert_eq!(thermal.active_ceiling_rung(), Some(1));
+
+    // Before 15s cooldown -> still R1
+    obs.now_ms = 24_000;
+    thermal.update(&obs);
+    assert_eq!(thermal.active_ceiling_rung(), Some(1));
+
+    // At 15s -> R2
+    obs.now_ms = 25_000;
+    thermal.update(&obs);
+    assert_eq!(thermal.active_ceiling_rung(), Some(2));
+
+    // Next 15s window -> R3
+    obs.now_ms = 26_000;
+    thermal.update(&obs);
+    obs.now_ms = 41_000;
+    thermal.update(&obs);
+    assert_eq!(thermal.active_ceiling_rung(), Some(3));
+
+    // Next 15s window -> R4
+    obs.now_ms = 42_000;
+    thermal.update(&obs);
+    obs.now_ms = 57_000;
+    thermal.update(&obs);
+    assert_eq!(thermal.active_ceiling_rung(), Some(4));
+
+    // Next 15s window -> None
+    obs.now_ms = 58_000;
+    thermal.update(&obs);
+    obs.now_ms = 73_000;
+    thermal.update(&obs);
+    assert_eq!(thermal.active_ceiling_rung(), None);
+
+    // Preset switch between Cool/Balanced/High preserves heat history; switching to Open clears ceiling
+    obs.now_ms = 74_000;
+    obs.gpu_temp_c = Some(84.0);
+    thermal.update(&obs);
+    assert_eq!(thermal.active_ceiling_rung(), Some(3));
+    thermal.set_preset(ThermalPreset::Cool72);
+    assert_eq!(thermal.active_ceiling_rung(), Some(3));
+    assert_eq!(thermal.peak_temp_c(), Some(89.0));
+
+    thermal.set_preset(ThermalPreset::Open);
+    assert_eq!(thermal.active_ceiling_rung(), None);
+    assert_eq!(thermal.peak_temp_c(), Some(89.0));
+}
+
+#[test]
+fn v36_open_mode_never_clamps_or_blocks_stale_while_governor_still_downshifts() {
+    let caps = rtx_5090_caps();
+    let rungs = derive_rungs(&caps);
+    let mut cfg = V3Config::default();
+    cfg.thermal_preset = ThermalPreset::Open;
+
+    let mut clf = WorkloadClassifier::new(120);
+    let mut gov = AdaptiveGovernor::new(false);
+    let mut thermal = V3ThermalGuard::new(ThermalPreset::Open);
+    thermal.set_gpu_thermal_limits(Some(83.0), Some(93.0));
+
+    // Hot 88°C in Open mode: R5 is NOT clamped!
+    let mut hot_game = game_obs(0, "hades2.exe", 165, 1, 72.0, 165.0, 150.0, 88.0);
+    hot_game.gpu_power_mw = Some(240_000);
+    let _ = clf.step(&hot_game, &cfg.game_tiers);
+    hot_game.now_ms = 1_200;
+    let wg = clf.step(&hot_game, &cfg.game_tiers);
+
+    let d_manual = {
+        gov.select_manual_rung(5);
+        gov.evaluate(&hot_game, &wg, &cfg, &rungs, &mut thermal, Some(5))
+    };
+    assert_eq!(d_manual.effective_rung, 5);
+    assert!(!d_manual.is_clamped);
+    assert_eq!(d_manual.ceiling_rung, None);
+
+    // Stale temp in Open mode does NOT block R5 or R0 release!
+    let mut stale = hot_game.clone();
+    stale.now_ms = 25_000;
+    stale.gpu_temp_c = None;
+    stale.gpu_temp_quality = SignalQuality::Stale;
+    thermal.update(&stale);
+    let c_stale_r5 = thermal.constrain(5, 25_000, &rungs, 2);
+    assert_eq!(c_stale_r5.rung, 5);
+    assert!(!c_stale_r5.protection_unavailable);
+    assert!(!c_stale_r5.clamped_by_thermal);
+    let c_stale_r0 = thermal.constrain(0, 25_000, &rungs, 2);
+    assert_eq!(c_stale_r0.rung, 0);
+    assert!(!c_stale_r0.thermal_blocked_release);
+
+    // Switch back to Auto in Open mode: AdaptiveGovernor STILL downshifts when FPS cap has headroom!
+    let mut gov2 = AdaptiveGovernor::new(false);
+    let mut g = game_obs(0, "hades2.exe", 165, 1, 72.0, 165.0, 150.0, 88.0);
+    g.gpu_power_mw = Some(240_000);
+    let mut clf2 = WorkloadClassifier::new(120);
+    let _ = clf2.step(&g, &cfg.game_tiers);
+    g.now_ms = 1_200;
+    let wg2 = clf2.step(&g, &cfg.game_tiers);
+    let d0 = gov2.evaluate(&g, &wg2, &cfg, &rungs, &mut thermal, Some(1));
+    assert_eq!(d0.effective_rung, 4);
+    assert!(!d0.is_clamped);
+    g.now_ms = 11_500;
+    let d1 = gov2.evaluate(&g, &wg2, &cfg, &rungs, &mut thermal, Some(4));
+    assert_eq!(d1.effective_rung, 3, "Open mode must still allow automatic downshifting");
+}
+
+#[test]
+fn v36_force_shutdown_restore_unconditionally_unlocks_and_protects_external_oc() {
+    let dir = TempDir::new("v36_force_shutdown");
+    let store = dir.store();
+    let adapter = AdapterIdentity {
+        uuid: "GPU-5090-UUID".into(),
+        pci_bus: Some(PciBusId {
+            domain: 0,
+            bus: 1,
+            device: 0,
+            function: 0,
+        }),
+        adapter_index: 0,
+        luid: None,
+    };
+    let baseline = PowerValuesMw {
+        power_limit_mw: Some(350_000),
+        min_clock_mhz: None,
+        max_clock_mhz: None,
+        clock_locked: false,
+    };
+
+    // Case 1: last_verified == baseline, external_change_detected == true, live power lowered & clocks locked
+    let writer1 = MockWriteGate {
+        state: Arc::new(Mutex::new(PowerValuesMw {
+            power_limit_mw: Some(250_000),
+            min_clock_mhz: Some(0),
+            max_clock_mhz: Some(1500),
+            clock_locked: true,
+        })),
+        ..Default::default()
+    };
+    let mut j1 = RecoveryJournal::new("ps-v3".into(), 100, None, adapter.clone(), baseline.clone());
+    j1.external_change_detected = true;
+    let mut c1 = JournalCoordinator::new(writer1.clone(), store.clone(), j1);
+    assert_eq!(c1.force_shutdown_restore(&adapter), RollbackStatus::Restored);
+    assert!(!writer1.state.lock().unwrap().clock_locked);
+    assert_eq!(writer1.state.lock().unwrap().power_limit_mw, Some(350_000));
+    assert!(writer1.writes.load(Ordering::SeqCst) >= 2);
+
+    // Case 2: External OC > baseline that we never wrote -> clocks unlocked, OC NOT clobbered
+    let writer2 = MockWriteGate {
+        state: Arc::new(Mutex::new(PowerValuesMw {
+            power_limit_mw: Some(400_000),
+            min_clock_mhz: Some(0),
+            max_clock_mhz: Some(1800),
+            clock_locked: true,
+        })),
+        ..Default::default()
+    };
+    let j2 = RecoveryJournal::new("ps-v3".into(), 100, None, adapter.clone(), baseline.clone());
+    let mut c2 = JournalCoordinator::new(writer2.clone(), store.clone(), j2);
+    assert_eq!(c2.force_shutdown_restore(&adapter), RollbackStatus::Clean);
+    assert!(!writer2.state.lock().unwrap().clock_locked);
+    assert_eq!(writer2.state.lock().unwrap().power_limit_mw, Some(400_000));
 }

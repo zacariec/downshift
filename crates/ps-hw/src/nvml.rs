@@ -34,6 +34,8 @@ struct NvmlProcessInfoV2 {
 
 const NVML_ERROR_INSUFFICIENT_SIZE: c_int = 7;
 const NVML_VALUE_NOT_AVAILABLE: u64 = u64::MAX;
+const NVML_TEMPERATURE_THRESHOLD_SLOWDOWN: c_uint = 1;
+const NVML_TEMPERATURE_THRESHOLD_GPU_MAX: c_uint = 3;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -87,6 +89,7 @@ struct NvmlFns {
     get_uuid: Option<FnGetStr>,
     get_driver_version: Option<FnGetSysStr>,
     get_temp: Option<FnGetTemp>,
+    get_temp_threshold: Option<FnGetTemp>,
     get_power: Option<FnGetU32>,
     get_limit: Option<FnGetU32>,
     get_default_limit: Option<FnGetU32>,
@@ -225,6 +228,10 @@ impl NvmlReader {
                         .map(|s| *s),
                     get_temp: lib
                         .get::<FnGetTemp>(b"nvmlDeviceGetTemperature\0")
+                        .ok()
+                        .map(|s| *s),
+                    get_temp_threshold: lib
+                        .get::<FnGetTemp>(b"nvmlDeviceGetTemperatureThreshold\0")
                         .ok()
                         .map(|s| *s),
                     get_power: lib
@@ -438,6 +445,28 @@ impl NvmlReader {
             if let Some(get_temp) = fns.get_temp {
                 let mut t = 0u32;
                 caps.can_query_temp = unsafe { get_temp(*dev, 0, &mut t) } == 0;
+            }
+            if let Some(get_thresh) = fns.get_temp_threshold {
+                let mut t_max = 0u32;
+                if unsafe { get_thresh(*dev, NVML_TEMPERATURE_THRESHOLD_GPU_MAX, &mut t_max) } == 0 {
+                    let v = f64::from(t_max);
+                    if (65.0..=100.0).contains(&v) {
+                        caps.thermal_target_c = Some(v);
+                    }
+                }
+                let mut t_slow = 0u32;
+                if unsafe { get_thresh(*dev, NVML_TEMPERATURE_THRESHOLD_SLOWDOWN, &mut t_slow) } == 0
+                {
+                    let v = f64::from(t_slow);
+                    if (75.0..=110.0).contains(&v) {
+                        caps.thermal_slowdown_c = Some(v);
+                    }
+                }
+                if caps.thermal_target_c.is_none() {
+                    if let Some(slow_c) = caps.thermal_slowdown_c {
+                        caps.thermal_target_c = Some((slow_c - 10.0).clamp(70.0, 95.0));
+                    }
+                }
             }
             if let Some(get_power) = fns.get_power {
                 let mut p = 0u32;

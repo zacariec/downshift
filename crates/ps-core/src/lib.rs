@@ -43,6 +43,6 @@ pub use v3_types::{
     DeviceCapabilities, DisplayInfo, ForegroundContext, FpsQuality, GameSessionKey, GameTier,
     GlassMaterial, GovernorDecision, GovernorPhase, GpuVendor, IslandBehavior, IslandPlacement,
     IslandSummary, NormalizedRung, Observation, PciBusId, ResolvedGameTier, RungIntent,
-    SignalQuality, ThemeMode, ThermalPreset, WorkloadKind, WorkloadSignal, WorkloadState,
-    V3_SCHEMA_VERSION,
+    SignalQuality, ThemeMode, ThermalPreset, ThermalThresholds, WorkloadKind, WorkloadSignal,
+    WorkloadState, V3_SCHEMA_VERSION,
 };

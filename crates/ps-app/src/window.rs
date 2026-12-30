@@ -33,10 +33,14 @@ use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
-use windows::core::PCWSTR;
+use windows::core::{BOOL, PCWSTR};
 use windows::Win32::Foundation::{HWND, POINT, RECT};
+use windows::Win32::System::Console::{
+    SetConsoleCtrlHandler, CTRL_BREAK_EVENT, CTRL_CLOSE_EVENT, CTRL_C_EVENT, CTRL_LOGOFF_EVENT,
+    CTRL_SHUTDOWN_EVENT,
+};
 use windows::Win32::Graphics::Dwm::{
     DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMWA_SYSTEMBACKDROP_TYPE,
     DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
@@ -263,6 +267,39 @@ struct HostState {
 
 thread_local! {
     static HOST_STATE: RefCell<Option<Rc<HostState>>> = const { RefCell::new(None) };
+}
+
+static CTRL_RUNTIME: Mutex<Option<Weak<AppRuntime>>> = Mutex::new(None);
+
+unsafe extern "system" fn console_ctrl_handler(ctrl_type: u32) -> BOOL {
+    if matches!(
+        ctrl_type,
+        CTRL_C_EVENT | CTRL_BREAK_EVENT | CTRL_CLOSE_EVENT | CTRL_LOGOFF_EVENT | CTRL_SHUTDOWN_EVENT
+    ) {
+        let rt = CTRL_RUNTIME.lock().ok().and_then(|g| g.as_ref().and_then(Weak::upgrade));
+        if let Some(runtime) = rt {
+            runtime.shutdown_restore();
+        }
+    }
+    BOOL(0)
+}
+
+fn install_console_ctrl_handler(runtime: &Arc<AppRuntime>) {
+    if let Ok(mut g) = CTRL_RUNTIME.lock() {
+        *g = Some(Arc::downgrade(runtime));
+    }
+    unsafe {
+        let _ = SetConsoleCtrlHandler(Some(console_ctrl_handler), true);
+    }
+}
+
+fn clear_console_ctrl_handler() {
+    unsafe {
+        let _ = SetConsoleCtrlHandler(Some(console_ctrl_handler), false);
+    }
+    if let Ok(mut g) = CTRL_RUNTIME.lock() {
+        *g = None;
+    }
 }
 
 fn with_host<R>(f: impl FnOnce(&Rc<HostState>) -> R) -> Option<R> {
@@ -505,6 +542,7 @@ impl HostState {
             V3UiCommand::Ready { .. } => self.sync_ui(true, true),
             V3UiCommand::OpenDashboard { page } => self.show_dashboard(page),
             V3UiCommand::DismissPopover => self.hide_tray(),
+            V3UiCommand::QuitApp => self.quit_app(),
             V3UiCommand::DragWindow => {
                 let _ = self.dash.window().with_winit_window(|win| {
                     let _ = win.drag_window();
@@ -898,7 +936,7 @@ pub fn run_app(read_only: bool, smoke: bool, start_open: bool, start_dashboard: 
         let mode_ok = snap.mode == "observeOnly" && snap.rung.is_dry_run && snap.settings.dry_run;
 
         println!(
-            "v3.5 smoke: tray={tray_ok}, slint_tray={slint_tray_ok}, slint_dashboard={slint_dash_ok}, dot_bmp={dot_ok}, pill_bmp={pill_ok}, hotkey_default_off={hotkey_off_ok}, observe_only={mode_ok}"
+            "v3.6 smoke: tray={tray_ok}, slint_tray={slint_tray_ok}, slint_dashboard={slint_dash_ok}, dot_bmp={dot_ok}, pill_bmp={pill_ok}, hotkey_default_off={hotkey_off_ok}, observe_only={mode_ok}"
         );
         println!(
             "GPU={} ({}) | NVML={} | PDH={} | ETW={} | Displays={} | Workload={} | Rung=R{}",
@@ -1067,6 +1105,7 @@ pub fn run_app(read_only: bool, smoke: bool, start_open: bool, start_dashboard: 
         .set_position(LogicalPosition::new(-16000.0_f32, -16000.0_f32));
 
     // Hydrate initial theme & state, reset coalesce flag before starting poll worker
+    install_console_ctrl_handler(&runtime);
     notify_pending.store(false, Ordering::Release);
     host.sync_ui(true, true);
     runtime.start_background_loop();
@@ -1080,6 +1119,7 @@ pub fn run_app(read_only: bool, smoke: bool, start_open: bool, start_dashboard: 
 
     let _ = slint::run_event_loop_until_quit();
 
+    clear_console_ctrl_handler();
     host.quit_app();
     HOST_STATE.with(|c| *c.borrow_mut() = None);
     0

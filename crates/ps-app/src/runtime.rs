@@ -59,6 +59,7 @@ pub struct AppRuntime {
     worker: Mutex<Option<JoinHandle<()>>>,
     ui_visible: AtomicBool,
     stop_flag: AtomicBool,
+    restored_on_shutdown: AtomicBool,
     notify_ui: Arc<dyn Fn() + Send + Sync>,
     toast_handler: Mutex<Option<Arc<dyn Fn(ToastPayload) + Send + Sync>>>,
 }
@@ -203,7 +204,7 @@ impl AppRuntime {
             None
         };
 
-        let baseline_mw_opt = caps.current_power_limit_mw.or(caps.default_power_mw);
+        let baseline_mw_opt = compute_stock_baseline_mw(caps.current_power_limit_mw, caps.default_power_mw);
         let has_writable_gpu = can_flag
             && caps.vendor == ps_core::GpuVendor::Nvidia
             && adapter_id.is_some()
@@ -240,10 +241,12 @@ impl AppRuntime {
                 }
             }
 
-            // Re-read live power limit after any recovery so fresh baseline reflects stock reality.
-            let fresh_limit = hw
+            // Re-read live power limit after any recovery so fresh baseline reflects stock reality,
+            // while never letting a stale lowered cap <= default poison the baseline.
+            let sampled_limit = hw
                 .sample_nvml_v3(Some(&adapter.uuid))
-                .and_then(|s| s.power_limit_mw)
+                .and_then(|s| s.power_limit_mw);
+            let fresh_limit = compute_stock_baseline_mw(sampled_limit, caps.default_power_mw)
                 .or(baseline_mw_opt);
             if let Some(mw) = fresh_limit {
                 caps.current_power_limit_mw = Some(mw);
@@ -318,6 +321,7 @@ impl AppRuntime {
         let mut classifier = WorkloadClassifier::new(config.idle_delay_secs);
         let mut governor = AdaptiveGovernor::new(dry_run_locked);
         let mut thermal = V3ThermalGuard::new(config.thermal_preset);
+        thermal.set_gpu_thermal_limits(caps.thermal_target_c, caps.thermal_slowdown_c);
         let obs = Observation::default();
         let wl = classifier.step(&obs, &config.game_tiers);
         let decision = governor.evaluate(&obs, &wl, &config, &rungs, &mut thermal, None);
@@ -383,6 +387,7 @@ impl AppRuntime {
             worker: Mutex::new(None),
             ui_visible: AtomicBool::new(false),
             stop_flag: AtomicBool::new(false),
+            restored_on_shutdown: AtomicBool::new(false),
             notify_ui,
             toast_handler: Mutex::new(None),
         });
@@ -608,8 +613,13 @@ impl AppRuntime {
 
     /// Clean exit path: stops the background worker thread and synchronously restores any owned
     /// clock locks / power limit changes back to the captured stock baseline before exiting.
+    /// Idempotent across `quit_app()`, `WM_ENDSESSION`, console control handler, and `Drop`;
+    /// reset whenever live writes resume.
     pub fn shutdown_restore(&self) {
         self.shutdown();
+        if self.restored_on_shutdown.swap(true, Ordering::SeqCst) {
+            return;
+        }
         if !self.can_live_write {
             return;
         }
@@ -618,11 +628,7 @@ impl AppRuntime {
         };
         if let Ok(mut guard) = self.coordinator.lock() {
             if let Some(ref mut coord) = *guard {
-                if coord.journal.last_verified != coord.journal.baseline
-                    || coord.journal.pending.is_some()
-                {
-                    let _ = coord.restore_baseline(adapter);
-                }
+                let _ = coord.force_shutdown_restore(adapter);
             }
         }
     }
@@ -681,6 +687,7 @@ impl AppRuntime {
         };
 
         // Never hold `inner` mutex across NVML I/O.
+        self.restored_on_shutdown.store(false, Ordering::SeqCst);
         let req_gen = self.write_gen.fetch_add(1, Ordering::SeqCst) + 1;
         let result = {
             let Ok(mut guard) = self.coordinator.lock() else {
@@ -1777,6 +1784,8 @@ impl AppRuntime {
                 admin_status: if self.elevated { "Yes" } else { "No" }.to_string(),
                 hotkey_status,
                 same_screen_preview_status: SAME_SCREEN_PREVIEW_STATUS.to_string(),
+                thermal_target_c: st.caps.thermal_target_c,
+                thermal_slowdown_c: st.caps.thermal_slowdown_c,
             },
             settings: UiSettings {
                 island_behavior: st.config.island_behavior,
@@ -2085,6 +2094,7 @@ impl AppRuntime {
                             to_save = Some(st.config.clone());
                         }
                     } else {
+                        self.restored_on_shutdown.store(false, Ordering::SeqCst);
                         st.config.dry_run = false;
                         st.verified_rung = None;
                         st.live_write_paused = false;
@@ -2210,7 +2220,8 @@ impl AppRuntime {
                 | V3UiCommand::DismissPopover
                 | V3UiCommand::DragWindow
                 | V3UiCommand::ResizeWindow { .. }
-                | V3UiCommand::WindowAction { .. } => {}
+                | V3UiCommand::WindowAction { .. }
+                | V3UiCommand::QuitApp => {}
             }
         }
 
@@ -2259,6 +2270,26 @@ impl AppRuntime {
             .lock()
             .map(|st| st.config.accent)
             .unwrap_or(AccentColor::ArkeCopper)
+    }
+}
+
+impl Drop for AppRuntime {
+    fn drop(&mut self) {
+        self.shutdown_restore();
+    }
+}
+
+/// Compute stock baseline power limit (mW), preserving an intentional >default user OC
+/// while ensuring a stale lowered cap (`<= default`) from an unclean prior exit never poisons it.
+pub fn compute_stock_baseline_mw(
+    current_power_limit_mw: Option<u32>,
+    default_power_mw: Option<u32>,
+) -> Option<u32> {
+    match (current_power_limit_mw, default_power_mw) {
+        (Some(cur), Some(def)) if cur > def => Some(cur),
+        (_, Some(def)) => Some(def),
+        (Some(cur), None) => Some(cur),
+        (None, None) => None,
     }
 }
 
@@ -2565,5 +2596,18 @@ mod tests {
             Some(t0),
             t0 + Duration::from_secs(4 * 3600)
         ));
+    }
+
+    #[test]
+    fn v36_stock_baseline_ignores_stale_lowered_cap_but_preserves_user_oc() {
+        // Stale lowered Downshift cap (<= default) must NOT poison baseline.
+        assert_eq!(compute_stock_baseline_mw(Some(250_000), Some(350_000)), Some(350_000));
+        assert_eq!(compute_stock_baseline_mw(Some(350_000), Some(350_000)), Some(350_000));
+        // Intentional user OC (> default) IS preserved.
+        assert_eq!(compute_stock_baseline_mw(Some(400_000), Some(350_000)), Some(400_000));
+        // Missing default falls back to current; missing both is None.
+        assert_eq!(compute_stock_baseline_mw(Some(320_000), None), Some(320_000));
+        assert_eq!(compute_stock_baseline_mw(None, Some(350_000)), Some(350_000));
+        assert_eq!(compute_stock_baseline_mw(None, None), None);
     }
 }

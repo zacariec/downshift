@@ -901,4 +901,127 @@ impl<W: WriteGate> JournalCoordinator<W> {
         }
         self.journal.rollback_status.clone()
     }
+
+    /// Guaranteed shutdown/exit restore path:
+    /// - Strictly requires `writer.can_write()` and matching `AdapterIdentity` (UUID + PCI).
+    /// - ALWAYS attempts `reset_gpu_locked_clocks(live_adapter)` unconditionally (even if
+    ///   `last_verified == baseline`, `external_change_detected` was set, or live power drifted).
+    /// - Restores `baseline.power_limit_mw` whenever live power is not within 1 W of baseline
+    ///   AND either `live <= base_mw` or `live` matches our last verified / pending write
+    ///   (avoids clobbering an external OC `> base_mw` that we never wrote).
+    /// - Persists updated clean/restored journal state.
+    pub fn force_shutdown_restore(&mut self, live_adapter: &AdapterIdentity) -> RollbackStatus {
+        if !self.journal.adapter.strictly_matches(live_adapter) {
+            self.journal.rollback_status = RollbackStatus::BlockedIdentityMismatch {
+                reason: "Live adapter UUID/PCI does not match journal owner.".into(),
+            };
+            let _ = save_journal(&self.store, &self.journal);
+            return self.journal.rollback_status.clone();
+        }
+        if !self.writer.can_write() {
+            return self.journal.rollback_status.clone();
+        }
+
+        // Unconditionally unlock GPU clocks on exit.
+        let clock_err = self.writer.reset_gpu_locked_clocks(live_adapter).err();
+
+        let current = match self.writer.read_back(live_adapter) {
+            Ok(v) => v,
+            Err(e) => {
+                let reason = match clock_err {
+                    Some(ce) => format!("Clock reset failed ({ce}); readback failed ({e})."),
+                    None => format!("Clock lock unlocked, but readback failed during shutdown restore: {e}"),
+                };
+                self.journal.rollback_status = RollbackStatus::Failed { reason };
+                let _ = save_journal(&self.store, &self.journal);
+                return self.journal.rollback_status.clone();
+            }
+        };
+
+        let mut restored_power = false;
+        let mut power_err: Option<io::Error> = None;
+        let mut skipped_external_oc = false;
+
+        if let Some(base_mw) = self.journal.baseline.power_limit_mw {
+            if !power_within_tolerance(current.power_limit_mw, Some(base_mw)) {
+                let is_lower_or_equal = current.power_limit_mw.map_or(false, |live| live <= base_mw);
+                let matches_ours = power_within_tolerance(
+                    current.power_limit_mw,
+                    self.journal.last_verified.power_limit_mw,
+                ) || self.journal.pending.as_ref().map_or(false, |op| {
+                    power_within_tolerance(current.power_limit_mw, op.requested.power_limit_mw)
+                });
+                if is_lower_or_equal || matches_ours {
+                    if let Err(e) = self.writer.set_power_limit_mw(live_adapter, base_mw) {
+                        power_err = Some(e);
+                    } else {
+                        restored_power = true;
+                    }
+                } else {
+                    skipped_external_oc = true;
+                }
+            }
+        }
+
+        let after_power = if restored_power {
+            self.writer
+                .read_back(live_adapter)
+                .ok()
+                .and_then(|v| v.power_limit_mw)
+                .or(self.journal.baseline.power_limit_mw)
+        } else {
+            current.power_limit_mw
+        };
+
+        if let Some(ce) = clock_err {
+            self.journal.rollback_status = RollbackStatus::Failed {
+                reason: match power_err {
+                    Some(pe) => format!("Shutdown clock reset failed ({ce}); power restore failed ({pe})."),
+                    None => format!("Shutdown clock reset failed: {ce}"),
+                },
+            };
+            let _ = save_journal(&self.store, &self.journal);
+            return self.journal.rollback_status.clone();
+        }
+        if let Some(pe) = power_err {
+            self.journal.rollback_status = RollbackStatus::Failed {
+                reason: format!("Shutdown power baseline restore failed: {pe}"),
+            };
+            let _ = save_journal(&self.store, &self.journal);
+            return self.journal.rollback_status.clone();
+        }
+
+        let power_ok = skipped_external_oc
+            || power_within_tolerance(after_power, self.journal.baseline.power_limit_mw);
+        if !power_ok {
+            self.journal.rollback_status = RollbackStatus::Failed {
+                reason: "Post-shutdown power limit did not match baseline within 1 W.".into(),
+            };
+            let _ = save_journal(&self.store, &self.journal);
+            return self.journal.rollback_status.clone();
+        }
+
+        self.journal.last_verified = PowerValuesMw {
+            power_limit_mw: if skipped_external_oc {
+                self.journal.baseline.power_limit_mw
+            } else {
+                after_power
+            },
+            min_clock_mhz: self.journal.baseline.min_clock_mhz,
+            max_clock_mhz: self.journal.baseline.max_clock_mhz,
+            clock_locked: false,
+        };
+        self.journal.pending = None;
+        self.journal.rollback_status = if restored_power {
+            RollbackStatus::Restored
+        } else {
+            RollbackStatus::Clean
+        };
+        if let Err(e) = save_journal(&self.store, &self.journal) {
+            self.journal.rollback_status = RollbackStatus::Failed {
+                reason: format!("Shutdown restore succeeded on device, but journal save failed: {e}"),
+            };
+        }
+        self.journal.rollback_status.clone()
+    }
 }

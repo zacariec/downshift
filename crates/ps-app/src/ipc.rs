@@ -111,6 +111,10 @@ pub struct UiCapabilities {
     pub admin_status: String,
     pub hotkey_status: String,
     pub same_screen_preview_status: String,
+    #[serde(default)]
+    pub thermal_target_c: Option<f64>,
+    #[serde(default)]
+    pub thermal_slowdown_c: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -275,6 +279,7 @@ pub enum V3UiCommand {
     WindowAction {
         action: String,
     },
+    QuitApp,
     Refresh,
 }
 
@@ -302,6 +307,7 @@ mod tests {
             r#"{"type":"setAccent","accent":"arkeCopper"}"#,
             r#"{"type":"setGlass","glass":"acrylic"}"#,
             r#"{"type":"setThermalPreset","preset":"balanced76"}"#,
+            r#"{"type":"setThermalPreset","preset":"open"}"#,
             r#"{"type":"setDryRun","enabled":false}"#,
             r#"{"type":"restoreStock"}"#,
             r#"{"type":"relaunchElevated"}"#,
@@ -322,6 +328,7 @@ mod tests {
             r#"{"type":"dragWindow"}"#,
             r#"{"type":"resizeWindow","direction":"se"}"#,
             r#"{"type":"windowAction","action":"close"}"#,
+            r#"{"type":"quitApp"}"#,
             r#"{"type":"refresh"}"#,
         ];
 
@@ -387,6 +394,8 @@ mod tests {
                 admin_status: "No".into(),
                 hotkey_status: "Off".into(),
                 same_screen_preview_status: "Borderless only (verified paths)".into(),
+                thermal_target_c: Some(83.0),
+                thermal_slowdown_c: Some(93.0),
             },
             settings: UiSettings {
                 island_behavior: IslandBehavior::Hover,
@@ -412,7 +421,7 @@ mod tests {
                 update_remind_hours: 4,
             },
             about: UiAbout {
-                version: "3.5.0".into(),
+                version: "3.6.0".into(),
                 build_sha: "local".into(),
                 repo: "zacariec/downshift".into(),
                 repo_url: "https://github.com/zacariec/downshift".into(),
@@ -443,7 +452,7 @@ mod tests {
         assert_eq!(v["settings"]["thermalPreset"], "balanced76");
         assert_eq!(v["settings"]["aiMode"], "efficiency");
         assert_eq!(v["capabilities"]["sameScreenPreviewStatus"], "Borderless only (verified paths)");
-        assert_eq!(v["about"]["version"], "3.5.0");
+        assert_eq!(v["about"]["version"], "3.6.0");
         assert_eq!(v["settings"]["gearShiftToast"], true);
         assert_eq!(v["settings"]["updateRemindHours"], 4);
         assert_eq!(v["rung"]["phase"], "calibrating");

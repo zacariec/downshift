@@ -1,5 +1,6 @@
 use crate::v3_types::{
     ConstrainedTarget, NormalizedRung, Observation, RungIntent, SignalQuality, ThermalPreset,
+    ThermalThresholds,
 };
 
 const HYSTERESIS_C: f64 = 4.0;
@@ -18,6 +19,8 @@ const STALE_TEMP_MS: u64 = 10_000;
 #[derive(Debug, Clone)]
 pub struct ThermalGuard {
     preset: ThermalPreset,
+    gpu_target_c: Option<f64>,
+    gpu_slowdown_c: Option<f64>,
     active_ceiling_rung: Option<u8>,
     peak_temp_c: Option<f64>,
     last_temp_c: Option<f64>,
@@ -32,6 +35,8 @@ impl ThermalGuard {
     pub fn new(preset: ThermalPreset) -> Self {
         Self {
             preset,
+            gpu_target_c: None,
+            gpu_slowdown_c: None,
             active_ceiling_rung: None,
             peak_temp_c: None,
             last_temp_c: None,
@@ -47,9 +52,25 @@ impl ThermalGuard {
         self.preset
     }
 
+    /// Configure hardware-derived GPU thermal target and slowdown limits (°C).
+    pub fn set_gpu_thermal_limits(&mut self, target_c: Option<f64>, slowdown_c: Option<f64>) {
+        self.gpu_target_c = target_c;
+        self.gpu_slowdown_c = slowdown_c;
+    }
+
+    pub fn resolved_thresholds(&self) -> Option<ThermalThresholds> {
+        self.preset
+            .resolve_thresholds(self.gpu_target_c, self.gpu_slowdown_c)
+    }
+
     /// Change preset without discarding accumulated heat history.
+    /// Switching to `Open` clears any active software thermal ceiling immediately.
     pub fn set_preset(&mut self, preset: ThermalPreset) {
         self.preset = preset;
+        if preset == ThermalPreset::Open {
+            self.active_ceiling_rung = None;
+            self.below_since_ms = None;
+        }
     }
 
     pub fn active_ceiling_rung(&self) -> Option<u8> {
@@ -74,6 +95,9 @@ impl ThermalGuard {
         let Some(temp_c) = fresh_temp else {
             self.stale_or_missing = true;
             self.below_since_ms = None;
+            if self.preset == ThermalPreset::Open {
+                self.active_ceiling_rung = None;
+            }
             return;
         };
 
@@ -81,6 +105,9 @@ impl ThermalGuard {
         if obs.session_discontinuity {
             self.stale_or_missing = true;
             self.below_since_ms = None;
+            if self.preset == ThermalPreset::Open {
+                self.active_ceiling_rung = None;
+            }
             return;
         }
 
@@ -89,13 +116,21 @@ impl ThermalGuard {
         self.last_temp_ms = Some(now);
         self.peak_temp_c = Some(self.peak_temp_c.map_or(temp_c, |p| p.max(temp_c)));
 
-        let (r3_c, r2_c, r1_c) = self.preset.thresholds_c();
-        let target_ceiling = if temp_c >= r1_c {
+        let Some(th) = self.resolved_thresholds() else {
+            // Open mode: VBIOS handles thermals; clear any software ceiling.
+            self.active_ceiling_rung = None;
+            self.below_since_ms = None;
+            return;
+        };
+
+        let target_ceiling = if temp_c >= th.r1_c {
             Some(1)
-        } else if temp_c >= r2_c {
+        } else if temp_c >= th.r2_c {
             Some(2)
-        } else if temp_c >= r3_c {
+        } else if temp_c >= th.r3_c {
             Some(3)
+        } else if temp_c >= th.r4_c {
+            Some(4)
         } else {
             None
         };
@@ -112,13 +147,14 @@ impl ThermalGuard {
                 self.below_since_ms = None;
                 self.last_change_ms = Some(now);
             }
-            // Potential relaxation (one step at a time after hysteresis + cooldown).
+            // Potential relaxation (one rung at a time after hysteresis + cooldown).
             (Some(cur), _) => {
                 let release_below = match cur {
-                    1 => r1_c - HYSTERESIS_C,
-                    2 => r2_c - HYSTERESIS_C,
-                    3 => r3_c - HYSTERESIS_C,
-                    _ => r3_c - HYSTERESIS_C,
+                    1 => th.r1_c - HYSTERESIS_C,
+                    2 => th.r2_c - HYSTERESIS_C,
+                    3 => th.r3_c - HYSTERESIS_C,
+                    4 => th.r4_c - HYSTERESIS_C,
+                    _ => th.r4_c - HYSTERESIS_C,
                 };
                 if temp_c <= release_below {
                     let below_start = *self.below_since_ms.get_or_insert(now);
@@ -126,6 +162,7 @@ impl ThermalGuard {
                         self.active_ceiling_rung = match cur {
                             1 => Some(2),
                             2 => Some(3),
+                            3 => Some(4),
                             _ => None,
                         };
                         self.below_since_ms = None;
@@ -168,6 +205,33 @@ impl ThermalGuard {
             }
         } else {
             self.last_safe_rung = Some(current_safe_rung.min(5));
+        }
+
+        // Open mode: never clamp by software thermal ceiling and never block raises due to stale temp.
+        if self.preset == ThermalPreset::Open {
+            self.active_ceiling_rung = None;
+            self.below_since_ms = None;
+            let resolved_idx = resolve_available_rung_index(req, None, rungs);
+            let chosen = &rungs[resolved_idx as usize];
+            let (max_clock_mhz, power_limit_mw) = match chosen.intent {
+                RungIntent::Release { power_limit_mw } => (None, power_limit_mw),
+                RungIntent::Cap {
+                    max_clock_mhz,
+                    power_limit_mw,
+                } => (max_clock_mhz, power_limit_mw),
+                RungIntent::Unlocked { power_limit_mw } => (None, power_limit_mw),
+            };
+            return ConstrainedTarget {
+                rung: resolved_idx,
+                intent: chosen.intent,
+                max_clock_mhz,
+                power_limit_mw,
+                ceiling_rung: None,
+                clamped_by_thermal: false,
+                thermal_blocked_release: false,
+                protection_unavailable: false,
+                blocked_reason: None,
+            };
         }
 
         let ceiling = self.active_ceiling_rung;

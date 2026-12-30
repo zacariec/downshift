@@ -62,6 +62,7 @@ export component TrayWindow inherits Window {
     // Callbacks
     callback open-dashboard(string);
     callback dismiss();
+    callback quit-app();
     callback control-mode-changed(string);
     callback rung-selected(int);
     callback game-mode-changed(string);
@@ -265,6 +266,29 @@ export component TrayWindow inherits Window {
                             text: "Rules";
                             quiet: true;
                             clicked => { root.open-dashboard("rules"); }
+                        }
+                    }
+                }
+
+                Rectangle {
+                    height: 1px;
+                    background: ArkeTheme.line;
+                }
+
+                Rectangle {
+                    height: 36px;
+                    background: transparent;
+
+                    HorizontalLayout {
+                        padding-left: root.compact ? 6px : 9px;
+                        padding-right: root.compact ? 6px : 9px;
+                        alignment: center;
+
+                        ArkeButton {
+                            y: (parent.height - self.height) / 2;
+                            text: "Quit & restore stock";
+                            quiet: true;
+                            clicked => { root.quit-app(); }
                         }
                     }
                 }

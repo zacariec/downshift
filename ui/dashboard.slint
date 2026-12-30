@@ -260,6 +260,10 @@ export component DashboardWindow inherits Window {
 
     // Settings — Safety
     in property <string> thermal-preset: "balanced76";
+    in property <string> thermal-cool-label: "Cool 76°C";
+    in property <string> thermal-balanced-label: "Balanced 80°C";
+    in property <string> thermal-high-label: "High 83°C";
+    in property <string> thermal-caption: "R4 80°C · R3 83°C · R2 86°C · R1 89°C";
     in property <bool> dry-run-setting: true;
     in property <bool> dry-run-locked: true;
     in property <string> dry-run-title: "Dry run (observe only)";
@@ -268,7 +272,7 @@ export component DashboardWindow inherits Window {
     in property <bool> show-restore-stock-btn: false;
 
     // Settings — About & Updates
-    in property <string> about-version-label: "Downshift v3.5.0";
+    in property <string> about-version-label: "Downshift v3.6.0";
     in property <string> about-repo-label: "zacariec/downshift";
     in property <string> about-repo-url: "https://github.com/zacariec/downshift";
     in property <string> update-status: "idle";
@@ -1119,15 +1123,17 @@ export component DashboardWindow inherits Window {
 
                             HairlineRow {
                                 label: "Thermal limit";
-                                stack: root.is-narrow;
+                                sub-label: root.thermal-caption;
+                                stack: true;
 
                                 SegmentedControl {
                                     y: (parent.height - self.height) / 2;
-                                    options: ["Cool 72°C", "Balanced 76°C", "High 80°C"];
-                                    values: ["cool72", "balanced76", "high80"];
+                                    options: [root.thermal-cool-label, root.thermal-balanced-label, root.thermal-high-label, "Open"];
+                                    values: ["cool72", "balanced76", "high80", "open"];
                                     current-value: root.thermal-preset;
                                     compact: root.is-narrow;
-                                    slot-pref-w: root.is-narrow ? 88px : 102px;
+                                    fill: root.is-narrow;
+                                    slot-pref-w: root.is-narrow ? 72px : 112px;
                                     selected(val) => { root.thermal-preset-changed(val); }
                                 }
                             }

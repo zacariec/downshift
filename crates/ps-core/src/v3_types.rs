@@ -37,7 +37,7 @@ impl PciBusId {
 
 /// Discovered GPU capabilities in exact hardware units (milliwatts / MHz).
 /// Unknown fields are strictly `None`, never coerced to `0`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeviceCapabilities {
     pub vendor: GpuVendor,
@@ -55,6 +55,10 @@ pub struct DeviceCapabilities {
     pub min_clock_mhz: Option<u32>,
     pub max_clock_mhz: Option<u32>,
     pub vram_total_mb: Option<u64>,
+    #[serde(default)]
+    pub thermal_target_c: Option<f64>,
+    #[serde(default)]
+    pub thermal_slowdown_c: Option<f64>,
     pub can_query_temp: bool,
     pub can_query_power: bool,
     pub can_query_clock: bool,
@@ -82,6 +86,8 @@ impl Default for DeviceCapabilities {
             min_clock_mhz: None,
             max_clock_mhz: None,
             vram_total_mb: None,
+            thermal_target_c: None,
+            thermal_slowdown_c: None,
             can_query_temp: false,
             can_query_power: false,
             can_query_clock: false,
@@ -418,12 +424,22 @@ impl Default for ControlMode {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThermalThresholds {
+    pub r4_c: f64,
+    pub r3_c: f64,
+    pub r2_c: f64,
+    pub r1_c: f64,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ThermalPreset {
     Cool72,
     Balanced76,
     High80,
+    Open,
 }
 
 impl Default for ThermalPreset {
@@ -433,13 +449,30 @@ impl Default for ThermalPreset {
 }
 
 impl ThermalPreset {
-    /// Returns `(r3_c, r2_c, r1_c)` clamp thresholds in °C.
-    pub fn thresholds_c(self) -> (f64, f64, f64) {
-        match self {
-            Self::Cool72 => (72.0, 75.0, 78.0),
-            Self::Balanced76 => (76.0, 79.0, 82.0),
-            Self::High80 => (80.0, 83.0, 86.0),
+    /// Resolve hardware-derived 4-step (`R4 -> R3 -> R2 -> R1`) thermal thresholds in °C.
+    /// Returns `None` for `Open` (VBIOS handles thermals; auto downshift stays active).
+    pub fn resolve_thresholds(
+        self,
+        gpu_target_c: Option<f64>,
+        gpu_slowdown_c: Option<f64>,
+    ) -> Option<ThermalThresholds> {
+        if matches!(self, Self::Open) {
+            return None;
         }
+        let target = gpu_target_c.unwrap_or(83.0).clamp(70.0, 95.0);
+        let slowdown = gpu_slowdown_c.unwrap_or(target + 10.0).max(target + 5.0);
+        let base = match self {
+            Self::Cool72 => (target - 7.0).clamp(68.0, slowdown - 12.0),
+            Self::Balanced76 => (target - 3.0).clamp(72.0, slowdown - 8.0),
+            Self::High80 => target.min(slowdown - 5.0),
+            Self::Open => return None,
+        };
+        Some(ThermalThresholds {
+            r4_c: base,
+            r3_c: (base + 3.0).min(slowdown - 4.0),
+            r2_c: (base + 6.0).min(slowdown - 3.0),
+            r1_c: (base + 9.0).min(slowdown - 2.0),
+        })
     }
 }
 
