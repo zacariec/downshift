@@ -313,7 +313,7 @@ mod tests {
             r#"{"type":"relaunchElevated"}"#,
             r#"{"type":"checkForUpdates"}"#,
             r#"{"type":"installUpdate"}"#,
-            r#"{"type":"ignoreUpdate","version":"3.6.0"}"#,
+            r#"{"type":"ignoreUpdate","version":"3.6.1"}"#,
             r#"{"type":"setUpdateRemindHours","hours":4}"#,
             r#"{"type":"setAutoCheckUpdates","enabled":true}"#,
             r#"{"type":"openExternalUrl","url":"https://github.com/zacariec/downshift"}"#,
@@ -421,7 +421,7 @@ mod tests {
                 update_remind_hours: 4,
             },
             about: UiAbout {
-                version: "3.6.0".into(),
+                version: "3.6.1".into(),
                 build_sha: "local".into(),
                 repo: "zacariec/downshift".into(),
                 repo_url: "https://github.com/zacariec/downshift".into(),
@@ -452,7 +452,7 @@ mod tests {
         assert_eq!(v["settings"]["thermalPreset"], "balanced76");
         assert_eq!(v["settings"]["aiMode"], "efficiency");
         assert_eq!(v["capabilities"]["sameScreenPreviewStatus"], "Borderless only (verified paths)");
-        assert_eq!(v["about"]["version"], "3.6.0");
+        assert_eq!(v["about"]["version"], "3.6.1");
         assert_eq!(v["settings"]["gearShiftToast"], true);
         assert_eq!(v["settings"]["updateRemindHours"], 4);
         assert_eq!(v["rung"]["phase"], "calibrating");

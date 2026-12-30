@@ -6,6 +6,7 @@ pub mod pdh_gpu;
 pub mod power;
 pub mod security;
 
+pub use cpu_proc::enable_background_thread_eco_qos;
 use cpu_proc::{CpuSample, PerCoreCpuSampler};
 use etw_fps::{EtwFpsMonitor, FpsMetrics};
 use nvml::{NvmlReader, NvmlV3Sample};
@@ -90,10 +91,18 @@ impl WindowsHardware {
     }
 
     pub fn sample_nvml_v3(&self, target_uuid: Option<&str>) -> Option<NvmlV3Sample> {
+        self.sample_nvml_v3_with_options(target_uuid, true)
+    }
+
+    pub fn sample_nvml_v3_with_options(
+        &self,
+        target_uuid: Option<&str>,
+        include_compute_procs: bool,
+    ) -> Option<NvmlV3Sample> {
         self.nvml
             .lock()
             .ok()
-            .and_then(|mut r| r.sample_v3(target_uuid))
+            .and_then(|mut r| r.sample_v3_with_options(target_uuid, include_compute_procs))
     }
 
     pub fn sample_cpu_v3(&self) -> CpuSample {

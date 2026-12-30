@@ -209,9 +209,9 @@ impl TrayIcon {
         tray.update(
             "A6BFD2",
             if diagnostic {
-                "Downshift v3.6 · Read-only smoke test"
+                "Downshift v3.6.1 · Read-only smoke test"
             } else {
-                "Downshift v3.6 · Observe only"
+                "Downshift v3.6.1 · Observe only"
             },
         );
         tray

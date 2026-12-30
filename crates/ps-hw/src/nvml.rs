@@ -504,6 +504,17 @@ impl NvmlReader {
     /// Partial, non-throwing v3 read-only sample using cached NVML handles and exports.
     /// Zero subprocesses, zero model hardcodes, unknown fields remain `None`.
     pub fn sample_v3(&mut self, target_uuid: Option<&str>) -> Option<NvmlV3Sample> {
+        self.sample_v3_with_options(target_uuid, true)
+    }
+
+    /// Partial, non-throwing v3 read-only sample with optional compute-process enumeration.
+    /// When `include_compute_procs` is `false`, skips `nvmlDeviceGetComputeRunningProcesses_*`
+    /// completely to avoid driver/kernel stalls during active gameplay.
+    pub fn sample_v3_with_options(
+        &mut self,
+        target_uuid: Option<&str>,
+        include_compute_procs: bool,
+    ) -> Option<NvmlV3Sample> {
         if !self.ensure_loaded() {
             return None;
         }
@@ -600,32 +611,34 @@ impl NvmlReader {
             }
         }
 
-        if let Some(get_procs) = fns.get_compute_procs {
-            let mut buf = vec![NvmlProcessInfoV2::default(); 32];
-            let mut count = buf.len() as c_uint;
-            let mut rc = unsafe { get_procs(*dev, &mut count, buf.as_mut_ptr()) };
-            if rc == NVML_ERROR_INSUFFICIENT_SIZE && count > 0 {
-                let needed = (count as usize).min(256);
-                buf.resize(needed, NvmlProcessInfoV2::default());
-                count = needed as c_uint;
-                rc = unsafe { get_procs(*dev, &mut count, buf.as_mut_ptr()) };
-            }
-            if rc == 0 {
-                let n = (count as usize).min(buf.len());
-                let mut total_bytes = 0u64;
-                let mut pids = Vec::with_capacity(n);
-                for info in &buf[..n] {
-                    if info.pid != 0 {
-                        pids.push(info.pid);
-                    }
-                    if info.used_gpu_memory != NVML_VALUE_NOT_AVAILABLE {
-                        total_bytes = total_bytes.saturating_add(info.used_gpu_memory);
-                    }
+        if include_compute_procs {
+            if let Some(get_procs) = fns.get_compute_procs {
+                let mut buf = vec![NvmlProcessInfoV2::default(); 32];
+                let mut count = buf.len() as c_uint;
+                let mut rc = unsafe { get_procs(*dev, &mut count, buf.as_mut_ptr()) };
+                if rc == NVML_ERROR_INSUFFICIENT_SIZE && count > 0 {
+                    let needed = (count as usize).min(256);
+                    buf.resize(needed, NvmlProcessInfoV2::default());
+                    count = needed as c_uint;
+                    rc = unsafe { get_procs(*dev, &mut count, buf.as_mut_ptr()) };
                 }
-                s.compute_procs = Some(n as u32);
-                s.compute_vram_mb = Some(total_bytes / (1024 * 1024));
-                s.compute_pids = pids;
-                any_ok = true;
+                if rc == 0 {
+                    let n = (count as usize).min(buf.len());
+                    let mut total_bytes = 0u64;
+                    let mut pids = Vec::with_capacity(n);
+                    for info in &buf[..n] {
+                        if info.pid != 0 {
+                            pids.push(info.pid);
+                        }
+                        if info.used_gpu_memory != NVML_VALUE_NOT_AVAILABLE {
+                            total_bytes = total_bytes.saturating_add(info.used_gpu_memory);
+                        }
+                    }
+                    s.compute_procs = Some(n as u32);
+                    s.compute_vram_mb = Some(total_bytes / (1024 * 1024));
+                    s.compute_pids = pids;
+                    any_ok = true;
+                }
             }
         }
 

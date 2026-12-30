@@ -1714,12 +1714,12 @@ mod tests {
     #[test]
     fn update_status_summary_handles_states() {
         let mut about = UiAbout {
-            version: "3.6.0".into(),
+            version: "3.6.1".into(),
             build_sha: "local".into(),
             repo: "zacariec/downshift".into(),
             repo_url: "https://github.com/zacariec/downshift".into(),
             update_status: "available".into(),
-            latest_version: Some("3.6.0".into()),
+            latest_version: Some("3.6.1".into()),
             release_notes: None,
             release_url: None,
             download_progress: None,
@@ -1729,14 +1729,14 @@ mod tests {
             ignored_version: None,
         };
         let (text, warn, busy) = update_status_summary(&about);
-        assert_eq!(text, "Update available · v3.6.0 · Checked 12:34");
+        assert_eq!(text, "Update available · v3.6.1 · Checked 12:34");
         assert!(!warn);
         assert!(!busy);
 
         about.update_status = "downloading".into();
         about.download_progress = Some(42);
         let (text, warn, busy) = update_status_summary(&about);
-        assert_eq!(text, "Downloading v3.6.0… 42%");
+        assert_eq!(text, "Downloading v3.6.1… 42%");
         assert!(!warn);
         assert!(busy);
 

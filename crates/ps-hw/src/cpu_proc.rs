@@ -17,8 +17,11 @@ use windows::Win32::System::Diagnostics::ToolHelp::{
 };
 use windows::Win32::System::SystemInformation::GetTickCount;
 use windows::Win32::System::Threading::{
-    GetActiveProcessorCount, GetProcessTimes, OpenProcess, QueryFullProcessImageNameW,
+    GetActiveProcessorCount, GetCurrentThread, GetProcessTimes, OpenProcess,
+    QueryFullProcessImageNameW, SetThreadInformation, SetThreadPriority, ThreadPowerThrottling,
     ALL_PROCESSOR_GROUPS, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    THREAD_POWER_THROTTLING_CURRENT_VERSION, THREAD_POWER_THROTTLING_EXECUTION_SPEED,
+    THREAD_POWER_THROTTLING_STATE, THREAD_PRIORITY_BELOW_NORMAL,
 };
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
@@ -555,4 +558,39 @@ pub fn scan_background_ai_processes() -> Vec<(u32, String)> {
         }
     }
     found
+}
+
+/// Hint Windows 11 Thread Director to run the calling background thread at below-normal
+/// priority with EcoQoS (`THREAD_POWER_THROTTLING_EXECUTION_SPEED`) so it naturally parks
+/// on efficiency cores (E-cores) without touching any third-party process affinity.
+/// Best-effort: ignores errors on older Windows builds and never panics.
+pub fn enable_background_thread_eco_qos() {
+    unsafe {
+        let thread = GetCurrentThread();
+        let _ = SetThreadPriority(thread, THREAD_PRIORITY_BELOW_NORMAL);
+        let state = THREAD_POWER_THROTTLING_STATE {
+            Version: THREAD_POWER_THROTTLING_CURRENT_VERSION,
+            ControlMask: THREAD_POWER_THROTTLING_EXECUTION_SPEED,
+            StateMask: THREAD_POWER_THROTTLING_EXECUTION_SPEED,
+        };
+        let _ = SetThreadInformation(
+            thread,
+            ThreadPowerThrottling,
+            &state as *const _ as *const c_void,
+            std::mem::size_of::<THREAD_POWER_THROTTLING_STATE>() as u32,
+        );
+    }
+}
+
+#[cfg(test)]
+mod eco_qos_tests {
+    use super::*;
+
+    #[test]
+    fn enable_background_thread_eco_qos_is_callable_without_panic() {
+        let handle = std::thread::spawn(|| {
+            enable_background_thread_eco_qos();
+        });
+        assert!(handle.join().is_ok());
+    }
 }

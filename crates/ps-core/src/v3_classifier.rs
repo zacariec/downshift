@@ -171,9 +171,23 @@ impl WorkloadClassifier {
         let gpu_util = obs.gpu_util_pct.unwrap_or(0.0);
         let fg_vram = obs.fg_vram_mb.unwrap_or(0);
 
+        let same_active_game_pid = self.state.observed_kind == WorkloadKind::Game
+            && self
+                .state
+                .session_key
+                .as_ref()
+                .zip(obs.foreground.pid)
+                .map(|(k, pid)| k.pid == pid)
+                .unwrap_or(false);
         let has_game_fps =
             obs.fps_quality == FpsQuality::Qualified && obs.fps_p50.unwrap_or(0.0) >= 15.0;
-        let has_game_load = fg_3d >= 20.0 || has_game_fps;
+        let has_game_load = fg_3d >= 20.0
+            || has_game_fps
+            || (same_active_game_pid
+                && obs.pdh_quality == SignalQuality::Unavailable
+                && (gpu_util >= 15.0
+                    || obs.foreground.is_fullscreen_candidate
+                    || explicitly_tagged_game));
         let game_context = obs.foreground.is_fullscreen_candidate
             || explicitly_tagged_game
             || has_game_fps

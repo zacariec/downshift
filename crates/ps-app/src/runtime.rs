@@ -61,8 +61,11 @@ pub struct AppRuntime {
     stop_flag: AtomicBool,
     restored_on_shutdown: AtomicBool,
     notify_ui: Arc<dyn Fn() + Send + Sync>,
+    shell_sync_handler: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     toast_handler: Mutex<Option<Arc<dyn Fn(ToastPayload) + Send + Sync>>>,
 }
+
+type ShellSyncKey = (WorkloadSignal, u8, String, bool, bool, bool, bool);
 
 struct RuntimeState {
     config: V3Config,
@@ -97,6 +100,8 @@ struct RuntimeState {
     nvml_status: String,
     verified_rung: Option<u8>,
     live_write_paused: bool,
+    last_nvml_poll_ms: Option<u64>,
+    last_shell_key: Option<ShellSyncKey>,
     update: UpdateState,
 }
 
@@ -381,6 +386,8 @@ impl AppRuntime {
                 nvml_status,
                 verified_rung: None,
                 live_write_paused: false,
+                last_nvml_poll_ms: None,
+                last_shell_key: None,
                 update: UpdateState::default(),
             }),
             poll_lock: Mutex::new(()),
@@ -389,6 +396,7 @@ impl AppRuntime {
             stop_flag: AtomicBool::new(false),
             restored_on_shutdown: AtomicBool::new(false),
             notify_ui,
+            shell_sync_handler: Mutex::new(None),
             toast_handler: Mutex::new(None),
         });
 
@@ -419,6 +427,24 @@ impl AppRuntime {
 
     pub fn set_ui_visible(&self, visible: bool) {
         self.ui_visible.store(visible, Ordering::Relaxed);
+    }
+
+    pub fn set_shell_sync_handler(&self, handler: Arc<dyn Fn() + Send + Sync>) {
+        if let Ok(mut slot) = self.shell_sync_handler.lock() {
+            *slot = Some(handler);
+        }
+    }
+
+    fn sync_shell(&self) {
+        let handler = self.shell_sync_handler.lock().ok().and_then(|g| g.clone());
+        if let Some(h) = handler {
+            h();
+        }
+    }
+
+    fn notify_shell_and_ui(&self) {
+        self.sync_shell();
+        (self.notify_ui)();
     }
 
     pub fn set_toast_handler(&self, handler: Arc<dyn Fn(ToastPayload) + Send + Sync>) {
@@ -526,7 +552,7 @@ impl AppRuntime {
         if let Ok(mut st) = self.inner.lock() {
             st.displays = displays;
         }
-        (self.notify_ui)();
+        self.notify_shell_and_ui();
     }
 
     /// Persist a validated hotkey change into `v3-config.json` (called ONLY after OS registration
@@ -576,16 +602,23 @@ impl AppRuntime {
         let handle = thread::Builder::new()
             .name("ps-v3-observe-loop".into())
             .spawn(move || {
+                ps_hw::enable_background_thread_eco_qos();
                 while !rt.stop_flag.load(Ordering::Relaxed) {
-                    let sleep_ms = if rt.ui_visible.load(Ordering::Relaxed) {
-                        1_000
-                    } else {
-                        2_000
-                    };
+                    let ui_was_visible = rt.ui_visible.load(Ordering::Relaxed);
+                    let (workload, phase) = rt
+                        .inner
+                        .lock()
+                        .map(|st| (st.last_workload.observed_kind, st.last_decision.phase))
+                        .unwrap_or((WorkloadKind::Desktop, ps_core::GovernorPhase::Idle));
+                    let sleep_ms = compute_poll_interval_ms(ui_was_visible, workload, phase);
                     let mut waited = 0u64;
                     while waited < sleep_ms && !rt.stop_flag.load(Ordering::Relaxed) {
                         thread::sleep(Duration::from_millis(125));
                         waited += 125;
+                        // Wake immediately when the user opens the tray/dashboard UI.
+                        if !ui_was_visible && rt.ui_visible.load(Ordering::Relaxed) {
+                            break;
+                        }
                     }
                     if rt.stop_flag.load(Ordering::Relaxed) {
                         break;
@@ -732,7 +765,7 @@ impl AppRuntime {
                 }
             }
         }
-        (self.notify_ui)();
+        self.notify_shell_and_ui();
     }
 
     fn dispatch_live_async(self: &Arc<Self>) {
@@ -1095,27 +1128,88 @@ impl AppRuntime {
             return;
         };
 
-        let target_uuid = self
-            .inner
-            .lock()
-            .ok()
-            .and_then(|st| {
-                if st.caps.uuid.is_empty() {
-                    None
-                } else {
-                    Some(st.caps.uuid.clone())
-                }
-            });
+        // Inspect foreground FIRST so active gameplay skips heavy PDH / Toolhelp32 / NVML
+        // compute-process scans completely.
+        let fg: ForegroundContext = self.hw.inspect_foreground();
+        let ui_visible = self.ui_visible.load(Ordering::Relaxed);
 
-        let nvml = self.hw.sample_nvml_v3(target_uuid.as_deref());
+        let (
+            target_uuid,
+            sample_now_ms,
+            in_focused_game,
+            should_poll_nvml,
+            carried_nvml,
+        ) = {
+            let st = self.inner.lock().unwrap();
+            let now_ms = if is_manual_refresh {
+                st.last_obs.now_ms
+            } else {
+                self.now_ms().max(st.last_obs.now_ms.saturating_add(1))
+            };
+            let uuid = if st.caps.uuid.is_empty() {
+                None
+            } else {
+                Some(st.caps.uuid.clone())
+            };
+            let active_game_pid = st.last_workload.session_key.as_ref().map(|k| k.pid);
+            let quiet_game = is_quiet_game_tick(
+                is_manual_refresh,
+                ui_visible,
+                st.last_workload.observed_kind,
+                active_game_pid,
+                fg.pid,
+                fg.is_own_or_shell,
+                fg.is_minimized,
+            );
+            let is_comp = st.last_workload.suggested_game_tier
+                == Some(ResolvedGameTier::Competitive);
+            let poll_nvml = if quiet_game {
+                should_poll_nvml_in_quiet_game(
+                    is_comp,
+                    st.verified_rung,
+                    st.config.thermal_preset,
+                    st.last_nvml_poll_ms,
+                    now_ms,
+                )
+            } else {
+                true
+            };
+            let carried = if !poll_nvml {
+                Some((
+                    st.last_obs.nvml_quality,
+                    st.last_obs.gpu_temp_c,
+                    st.last_obs.gpu_temp_quality,
+                    st.last_obs.gpu_power_mw,
+                    st.last_obs.gpu_power_limit_mw,
+                    st.last_obs.gpu_clock_mhz,
+                    st.last_obs.gpu_pstate,
+                    st.last_obs.gpu_util_pct,
+                    st.last_obs.gpu_mem_util_pct,
+                    st.last_obs.gpu_uuid.clone(),
+                ))
+            } else {
+                None
+            };
+            (uuid, now_ms, quiet_game, poll_nvml, carried)
+        };
+
+        let nvml = if should_poll_nvml {
+            self.hw
+                .sample_nvml_v3_with_options(target_uuid.as_deref(), !in_focused_game)
+        } else {
+            None
+        };
         let cpu = self.hw.sample_cpu_v3();
-        let pdh = self.hw.sample_pdh();
-        let bg_ai_procs = if self.smoke {
+        let pdh = if in_focused_game {
+            None
+        } else {
+            self.hw.sample_pdh()
+        };
+        let bg_ai_procs = if self.smoke || in_focused_game {
             Vec::new()
         } else {
             self.hw.scan_background_ai_processes()
         };
-        let fg: ForegroundContext = self.hw.inspect_foreground();
         let idle_secs = self.hw.user_idle_secs();
 
         let fps = match fg.pid {
@@ -1125,21 +1219,14 @@ impl AppRuntime {
             _ => None,
         };
 
-        // Keep monotonic clock strict; manual refresh re-uses last_now_ms so it never advances
-        // dwell or idle timers artificially!
-        let sample_now_ms = {
-            let st = self.inner.lock().unwrap();
-            if is_manual_refresh {
-                st.last_obs.now_ms
-            } else {
-                self.now_ms().max(st.last_obs.now_ms.saturating_add(1))
-            }
-        };
-
         let mut learned_cfg_to_save: Option<V3Config> = None;
         let mut gear_toast_to_send: Option<ToastPayload> = None;
+        let should_sync_shell;
         {
             let mut st = self.inner.lock().unwrap();
+            if should_poll_nvml {
+                st.last_nvml_poll_ms = Some(sample_now_ms);
+            }
 
             let active_display = fg
                 .display_id
@@ -1210,21 +1297,38 @@ impl AppRuntime {
                     n.compute_pids.as_slice(),
                     n.uuid.clone(),
                 ),
-                None => (
-                    SignalQuality::Unavailable,
-                    None,
-                    SignalQuality::Unavailable,
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    &[][..],
-                    None,
-                ),
+                None => match carried_nvml {
+                    Some((q, t, tq, p, pl, clk, ps, u, mu, uuid)) => (
+                        q,
+                        t,
+                        tq,
+                        p,
+                        pl,
+                        clk,
+                        ps,
+                        u,
+                        mu,
+                        None,
+                        None,
+                        &[][..],
+                        uuid,
+                    ),
+                    None => (
+                        SignalQuality::Unavailable,
+                        None,
+                        SignalQuality::Unavailable,
+                        None,
+                        None,
+                        None,
+                        None,
+                        None,
+                        None,
+                        None,
+                        None,
+                        &[][..],
+                        None,
+                    ),
+                },
             };
 
             // Supplement NVML compute VRAM from WDDM PDH when NVML reports 0 MB / NOT_AVAILABLE.
@@ -1342,6 +1446,8 @@ impl AppRuntime {
                         .clone()
                         .unwrap_or_else(|| "Unavailable".into()),
                 };
+            } else if in_focused_game {
+                st.pdh_status = "Paused (gaming)".into();
             }
             if self.hw.etw_active() {
                 st.etw_status = match fps_q {
@@ -1447,8 +1553,30 @@ impl AppRuntime {
                 decision.is_clamped,
             ));
 
-            st.last_summary = Arc::new(build_island_summary(&wl, &decision, &obs));
-            st.last_summary_seq = st.last_summary_seq.wrapping_add(1);
+            let new_summary = build_island_summary(&wl, &decision, &obs);
+            let summary_changed = *st.last_summary != new_summary;
+            if summary_changed {
+                st.last_summary = Arc::new(new_summary);
+                st.last_summary_seq = st.last_summary_seq.wrapping_add(1);
+            }
+            let shell_key: ShellSyncKey = (
+                st.last_summary.signal,
+                decision.effective_rung,
+                wl.label.clone(),
+                now_fs,
+                st.borderless_qualified,
+                decision.is_clamped,
+                decision.is_dry_run,
+            );
+            let shell_key_changed = st.last_shell_key.as_ref() != Some(&shell_key);
+            if shell_key_changed {
+                st.last_shell_key = Some(shell_key);
+            }
+            should_sync_shell = if in_focused_game {
+                summary_changed || shell_key_changed
+            } else {
+                true
+            };
             st.last_obs = obs;
             st.last_workload = wl;
             st.last_decision = decision;
@@ -1478,6 +1606,9 @@ impl AppRuntime {
             self.dispatch_live_rung_if_needed();
         }
 
+        if should_sync_shell {
+            self.sync_shell();
+        }
         (self.notify_ui)();
     }
 
@@ -2235,7 +2366,7 @@ impl AppRuntime {
             self.dispatch_live_async();
         }
 
-        (self.notify_ui)();
+        self.notify_shell_and_ui();
         (theme_changed, island_changed)
     }
 
@@ -2276,6 +2407,71 @@ impl AppRuntime {
 impl Drop for AppRuntime {
     fn drop(&mut self) {
         self.shutdown_restore();
+    }
+}
+
+/// Decide whether a poll tick runs in quiet game mode (skipping PDH, Toolhelp32,
+/// and NVML compute-process scans completely).
+pub(crate) fn is_quiet_game_tick(
+    is_manual_refresh: bool,
+    ui_visible: bool,
+    prev_workload: WorkloadKind,
+    active_game_pid: Option<u32>,
+    fg_pid: Option<u32>,
+    fg_is_own_or_shell: bool,
+    fg_is_minimized: bool,
+) -> bool {
+    !is_manual_refresh
+        && !ui_visible
+        && prev_workload == WorkloadKind::Game
+        && !fg_is_own_or_shell
+        && !fg_is_minimized
+        && matches!((active_game_pid, fg_pid), (Some(a), Some(f)) if a == f)
+}
+
+/// Throttle lightweight NVML polling to every 10 s when an explicitly Competitive
+/// game is already verified at R5 with `ThermalPreset::Open` and UI hidden.
+pub(crate) fn should_poll_nvml_in_quiet_game(
+    is_competitive: bool,
+    verified_rung: Option<u8>,
+    thermal_preset: ps_core::ThermalPreset,
+    last_nvml_poll_ms: Option<u64>,
+    now_ms: u64,
+) -> bool {
+    if !(is_competitive
+        && verified_rung == Some(5)
+        && thermal_preset == ps_core::ThermalPreset::Open)
+    {
+        return true;
+    }
+    match last_nvml_poll_ms {
+        None => true,
+        Some(prev) => now_ms.saturating_sub(prev) >= 10_000,
+    }
+}
+
+/// Adaptive polling cadence for `ps-v3-observe-loop`.
+/// - `ui_visible == true`: `1_000 ms`
+/// - Active Game + `Calibrating` (UI hidden): `2_000 ms`
+/// - Active Game + `Cruising` / `Locked` / `Stabilized` (UI hidden): `4_000 ms`
+/// - Desktop / Idle / AI (UI hidden): `2_000 ms`
+pub(crate) fn compute_poll_interval_ms(
+    ui_visible: bool,
+    workload: WorkloadKind,
+    phase: ps_core::GovernorPhase,
+) -> u64 {
+    if ui_visible {
+        1_000
+    } else if workload == WorkloadKind::Game {
+        match phase {
+            ps_core::GovernorPhase::Calibrating => 2_000,
+            ps_core::GovernorPhase::Cruising
+            | ps_core::GovernorPhase::Locked
+            | ps_core::GovernorPhase::Stabilized => 4_000,
+            _ => 2_000,
+        }
+    } else {
+        2_000
     }
 }
 
@@ -2609,5 +2805,65 @@ mod tests {
         assert_eq!(compute_stock_baseline_mw(Some(320_000), None), Some(320_000));
         assert_eq!(compute_stock_baseline_mw(None, Some(350_000)), Some(350_000));
         assert_eq!(compute_stock_baseline_mw(None, None), None);
+    }
+
+    #[test]
+    fn v361_poll_interval_cadence_and_quiet_game_helpers() {
+        // Polling cadence
+        assert_eq!(
+            compute_poll_interval_ms(true, WorkloadKind::Game, GovernorPhase::Cruising),
+            1_000
+        );
+        assert_eq!(
+            compute_poll_interval_ms(true, WorkloadKind::Desktop, GovernorPhase::Idle),
+            1_000
+        );
+        assert_eq!(
+            compute_poll_interval_ms(false, WorkloadKind::Game, GovernorPhase::Calibrating),
+            2_000
+        );
+        assert_eq!(
+            compute_poll_interval_ms(false, WorkloadKind::Game, GovernorPhase::Cruising),
+            4_000
+        );
+        assert_eq!(
+            compute_poll_interval_ms(false, WorkloadKind::Game, GovernorPhase::Locked),
+            4_000
+        );
+        assert_eq!(
+            compute_poll_interval_ms(false, WorkloadKind::Game, GovernorPhase::Stabilized),
+            4_000
+        );
+        assert_eq!(
+            compute_poll_interval_ms(false, WorkloadKind::Desktop, GovernorPhase::Idle),
+            2_000
+        );
+        assert_eq!(
+            compute_poll_interval_ms(false, WorkloadKind::Idle, GovernorPhase::Idle),
+            2_000
+        );
+        assert_eq!(
+            compute_poll_interval_ms(false, WorkloadKind::LocalAi, GovernorPhase::Cruising),
+            2_000
+        );
+
+        // Quiet-mode eligibility
+        assert!(is_quiet_game_tick(false, false, WorkloadKind::Game, Some(42), Some(42), false, false));
+        assert!(!is_quiet_game_tick(true, false, WorkloadKind::Game, Some(42), Some(42), false, false));
+        assert!(!is_quiet_game_tick(false, true, WorkloadKind::Game, Some(42), Some(42), false, false));
+        assert!(!is_quiet_game_tick(false, false, WorkloadKind::Desktop, Some(42), Some(42), false, false));
+        assert!(!is_quiet_game_tick(false, false, WorkloadKind::Game, Some(42), Some(99), false, false));
+        assert!(!is_quiet_game_tick(false, false, WorkloadKind::Game, Some(42), Some(42), true, false));
+        assert!(!is_quiet_game_tick(false, false, WorkloadKind::Game, Some(42), Some(42), false, true));
+        assert!(!is_quiet_game_tick(false, false, WorkloadKind::Game, None, Some(42), false, false));
+
+        // Competitive R5 Open NVML 10s throttle
+        use ps_core::ThermalPreset;
+        assert!(should_poll_nvml_in_quiet_game(true, Some(5), ThermalPreset::Open, None, 1_000));
+        assert!(!should_poll_nvml_in_quiet_game(true, Some(5), ThermalPreset::Open, Some(1_000), 9_000));
+        assert!(should_poll_nvml_in_quiet_game(true, Some(5), ThermalPreset::Open, Some(1_000), 11_000));
+        assert!(should_poll_nvml_in_quiet_game(true, Some(4), ThermalPreset::Open, Some(1_000), 5_000));
+        assert!(should_poll_nvml_in_quiet_game(true, Some(5), ThermalPreset::Balanced76, Some(1_000), 5_000));
+        assert!(should_poll_nvml_in_quiet_game(false, Some(5), ThermalPreset::Open, Some(1_000), 5_000));
     }
 }

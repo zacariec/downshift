@@ -255,6 +255,7 @@ struct HostState {
     hovered_rung: Cell<Option<i32>>,
     tray_visible: Cell<bool>,
     dash_visible: Cell<bool>,
+    ui_visible_flag: Arc<AtomicBool>,
     tray_compact: Cell<bool>,
     tray_shown_at: Cell<Option<Instant>>,
     tray_hidden_at: Cell<Option<Instant>>,
@@ -309,6 +310,7 @@ fn with_host<R>(f: impl FnOnce(&Rc<HostState>) -> R) -> Option<R> {
 impl HostState {
     fn update_ui_visibility(&self) {
         let any = self.tray_visible.get() || self.dash_visible.get();
+        self.ui_visible_flag.store(any, Ordering::Release);
         self.runtime.set_ui_visible(any);
     }
 
@@ -826,12 +828,12 @@ impl HostState {
 }
 
 pub fn run_app(read_only: bool, smoke: bool, start_open: bool, start_dashboard: bool) -> i32 {
-    if smoke {
-        // Prefer Slint software renderer so `--smoke` passes on GPU-less CI runners.
-        let _ = slint::BackendSelector::new()
-            .renderer_name("software".into())
-            .select();
-    }
+    // Always use Slint's CPU/software renderer so Downshift NEVER opens a hardware
+    // OpenGL/D3D GPU context on the user's dGPU (zero Downshift.exe entry in nvidia-smi).
+    // Win11 DWM Acrylic/Mica/Solid backdrops still composite natively via DWMWA_SYSTEMBACKDROP_TYPE.
+    let _ = slint::BackendSelector::new()
+        .renderer_name("software".into())
+        .select();
 
     let system_dark = read_windows_dark_mode();
     let reduced_motion = read_reduced_motion();
@@ -840,15 +842,13 @@ pub fn run_app(read_only: bool, smoke: bool, start_open: bool, start_dashboard: 
     // Coalesced UI notification flag shared between runtime background threads & Slint event loop.
     let notify_pending = Arc::new(AtomicBool::new(false));
     let notify_flag = notify_pending.clone();
-    let shell_slot: Arc<std::sync::Mutex<Option<Win32HostHandle>>> =
-        Arc::new(std::sync::Mutex::new(None));
-    let shell_slot_cb = shell_slot.clone();
+    let ui_visible_flag = Arc::new(AtomicBool::new(false));
+    let ui_visible_cb = ui_visible_flag.clone();
 
     let notify_ui = Arc::new(move || {
-        if let Ok(guard) = shell_slot_cb.lock() {
-            if let Some(ref sh) = *guard {
-                sh.sync_tray_and_island();
-            }
+        // Keep the Slint UI thread completely asleep while hidden in the tray (e.g. during gameplay).
+        if !ui_visible_cb.load(Ordering::Acquire) {
+            return;
         }
         if !notify_flag.swap(true, Ordering::AcqRel) {
             let flag = notify_flag.clone();
@@ -891,9 +891,10 @@ pub fn run_app(read_only: bool, smoke: bool, start_open: bool, start_dashboard: 
             }
         };
 
-        if let Ok(mut guard) = shell_slot.lock() {
-            *guard = Some(shell.clone());
-        }
+        let shell_for_sync = shell.clone();
+        runtime.set_shell_sync_handler(Arc::new(move || {
+            shell_for_sync.sync_tray_and_island();
+        }));
 
         let tray_ok = shell.tray_registered();
         let tray_res = TrayWindow::new();
@@ -936,7 +937,7 @@ pub fn run_app(read_only: bool, smoke: bool, start_open: bool, start_dashboard: 
         let mode_ok = snap.mode == "observeOnly" && snap.rung.is_dry_run && snap.settings.dry_run;
 
         println!(
-            "v3.6 smoke: tray={tray_ok}, slint_tray={slint_tray_ok}, slint_dashboard={slint_dash_ok}, dot_bmp={dot_ok}, pill_bmp={pill_ok}, hotkey_default_off={hotkey_off_ok}, observe_only={mode_ok}"
+            "v3.6.1 smoke: tray={tray_ok}, slint_tray={slint_tray_ok}, slint_dashboard={slint_dash_ok}, dot_bmp={dot_ok}, pill_bmp={pill_ok}, hotkey_default_off={hotkey_off_ok}, observe_only={mode_ok}"
         );
         println!(
             "GPU={} ({}) | NVML={} | PDH={} | ETW={} | Displays={} | Workload={} | Rung=R{}",
@@ -996,10 +997,11 @@ pub fn run_app(read_only: bool, smoke: bool, start_open: bool, start_dashboard: 
         }
     };
 
-    if let Ok(mut guard) = shell_slot.lock() {
-        *guard = Some(shell.clone());
-    }
     {
+        let shell_for_sync = shell.clone();
+        runtime.set_shell_sync_handler(Arc::new(move || {
+            shell_for_sync.sync_tray_and_island();
+        }));
         let shell_for_toast = shell.clone();
         runtime.set_toast_handler(Arc::new(move |payload| {
             shell_for_toast.show_toast(payload);
@@ -1018,6 +1020,7 @@ pub fn run_app(read_only: bool, smoke: bool, start_open: bool, start_dashboard: 
         hovered_rung: Cell::new(None),
         tray_visible: Cell::new(false),
         dash_visible: Cell::new(false),
+        ui_visible_flag,
         tray_compact: Cell::new(false),
         tray_shown_at: Cell::new(None),
         tray_hidden_at: Cell::new(None),

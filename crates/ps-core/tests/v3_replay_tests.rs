@@ -1801,3 +1801,169 @@ fn v36_force_shutdown_restore_unconditionally_unlocks_and_protects_external_oc()
     assert!(!writer2.state.lock().unwrap().clock_locked);
     assert_eq!(writer2.state.lock().unwrap().power_limit_mw, Some(400_000));
 }
+
+#[test]
+fn v361_classifier_stays_in_game_when_pdh_skipped_and_exits_on_alt_tab() {
+    let cfg = V3Config::default();
+
+    // Case 1: Elevated (with qualified ETW FPS) + PDH skipped in quiet mode
+    let mut clf_elev = WorkloadClassifier::new(120);
+    let mut g0 = game_obs(0, "cs2.exe", 240, 1, 70.0, 260.0, 210.0, 62.0);
+    let _ = clf_elev.step(&g0, &cfg.game_tiers);
+    g0.now_ms = 1_200;
+    let w_enter = clf_elev.step(&g0, &cfg.game_tiers);
+    assert_eq!(w_enter.observed_kind, WorkloadKind::Game);
+
+    let mut quiet_elev = g0.clone();
+    quiet_elev.now_ms = 5_200;
+    quiet_elev.pdh_quality = SignalQuality::Unavailable;
+    quiet_elev.fg_3d_pct = None;
+    quiet_elev.total_3d_pct = None;
+    quiet_elev.fg_compute_pct = None;
+    quiet_elev.total_compute_pct = None;
+    let w_quiet_elev = clf_elev.step(&quiet_elev, &cfg.game_tiers);
+    assert_eq!(w_quiet_elev.observed_kind, WorkloadKind::Game);
+    assert!(!w_quiet_elev.in_focus_grace);
+
+    // Alt+Tab to desktop app -> enters focus grace and exits to Desktop after 8s
+    let mut alt_tab = quiet_obs(6_000, 0);
+    alt_tab.foreground = ForegroundContext {
+        pid: Some(9999),
+        process_start_time_100ns: Some(99999),
+        exe: Some("explorer.exe".into()),
+        is_fullscreen_candidate: false,
+        ..Default::default()
+    };
+    let w_grace = clf_elev.step(&alt_tab, &cfg.game_tiers);
+    assert!(w_grace.in_focus_grace);
+    alt_tab.now_ms = 14_500;
+    let w_exit = clf_elev.step(&alt_tab, &cfg.game_tiers);
+    assert_eq!(w_exit.observed_kind, WorkloadKind::Desktop);
+
+    // Case 2: Unelevated (no ETW FPS, GPU util / fullscreen only) + PDH skipped
+    let mut clf_unelev = WorkloadClassifier::new(120);
+    let mut u0 = game_obs(0, "cs2.exe", 240, 1, 70.0, 260.0, 210.0, 62.0);
+    u0.fps_quality = FpsQuality::Unavailable;
+    u0.fps_p50 = None;
+    u0.fps_low_p99 = None;
+    let _ = clf_unelev.step(&u0, &cfg.game_tiers);
+    u0.now_ms = 1_200;
+    assert_eq!(clf_unelev.step(&u0, &cfg.game_tiers).observed_kind, WorkloadKind::Game);
+
+    let mut quiet_unelev = u0.clone();
+    quiet_unelev.now_ms = 5_200;
+    quiet_unelev.pdh_quality = SignalQuality::Unavailable;
+    quiet_unelev.fg_3d_pct = None;
+    quiet_unelev.total_3d_pct = None;
+    quiet_unelev.fg_compute_pct = None;
+    quiet_unelev.total_compute_pct = None;
+    quiet_unelev.gpu_util_pct = Some(45.0);
+    let w_quiet_unelev = clf_unelev.step(&quiet_unelev, &cfg.game_tiers);
+    assert_eq!(w_quiet_unelev.observed_kind, WorkloadKind::Game);
+    assert!(!w_quiet_unelev.in_focus_grace);
+
+    // Case 3: Missing session_key fallback — still stays in Game via has_game_load when
+    // PDH is Unavailable and the same PID remains focused with GPU util >= 15%.
+    let mut quiet_no_fps_no_fs = quiet_unelev.clone();
+    quiet_no_fps_no_fs.now_ms = 9_200;
+    quiet_no_fps_no_fs.foreground.is_fullscreen_candidate = false;
+    let w_still = clf_unelev.step(&quiet_no_fps_no_fs, &cfg.game_tiers);
+    assert_eq!(w_still.observed_kind, WorkloadKind::Game);
+    assert!(!w_still.in_focus_grace);
+
+    // Alt+Tab out of unelevated session exits cleanly to Desktop after grace.
+    let mut alt_tab2 = quiet_obs(10_000, 0);
+    alt_tab2.foreground = ForegroundContext {
+        pid: Some(7777),
+        process_start_time_100ns: Some(77777),
+        exe: Some("code.exe".into()),
+        is_fullscreen_candidate: false,
+        ..Default::default()
+    };
+    assert!(clf_unelev.step(&alt_tab2, &cfg.game_tiers).in_focus_grace);
+    alt_tab2.now_ms = 18_500;
+    assert_eq!(clf_unelev.step(&alt_tab2, &cfg.game_tiers).observed_kind, WorkloadKind::Desktop);
+}
+
+#[test]
+fn v361_governor_adapts_under_4s_cruising_cadence_with_zero_pdh() {
+    let caps = rtx_5090_caps();
+    let rungs = derive_rungs(&caps);
+    let cfg = V3Config::default();
+    let mut clf = WorkloadClassifier::new(120);
+    let mut gov = AdaptiveGovernor::new(false);
+    let mut thermal = V3ThermalGuard::new(ThermalPreset::Balanced76);
+
+    // Enter game (165 Hz, target ~156.75 FPS, headroom >= 161.7 FPS / low >= 145.2 FPS).
+    let mut g = game_obs(0, "testgame.exe", 165, 1, 70.0, 158.0, 148.0, 58.0);
+    let _ = clf.step(&g, &cfg.game_tiers);
+    g.now_ms = 2_000;
+    let wg = clf.step(&g, &cfg.game_tiers);
+    assert_eq!(wg.observed_kind, WorkloadKind::Game);
+
+    let d_enter = gov.evaluate(&g, &wg, &cfg, &rungs, &mut thermal, Some(1));
+    assert_eq!(d_enter.effective_rung, 4);
+    assert_eq!(d_enter.phase, GovernorPhase::Calibrating);
+
+    // Strip PDH completely for the rest of the session (quiet game mode).
+    g.pdh_quality = SignalQuality::Unavailable;
+    g.fg_3d_pct = None;
+    g.total_3d_pct = None;
+    g.fg_compute_pct = None;
+    g.total_compute_pct = None;
+
+    // 2s calibrating ticks settle and pin gear R4 -> Cruising.
+    let mut t = 4_000u64;
+    let mut d_pin = d_enter;
+    while t <= 18_000 {
+        g.now_ms = t;
+        let wl = clf.step(&g, &cfg.game_tiers);
+        assert_eq!(wl.observed_kind, WorkloadKind::Game);
+        d_pin = gov.evaluate(&g, &wl, &cfg, &rungs, &mut thermal, Some(4));
+        t += 2_000;
+    }
+    assert_eq!(d_pin.effective_rung, 4);
+    assert_eq!(d_pin.phase, GovernorPhase::Cruising);
+
+    // Sustained headroom under 4s Cruising cadence -> downshifts R4 -> R3 after >=18s.
+    g.fps_p50 = Some(165.0);
+    g.fps_low_p99 = Some(152.0);
+    let mut t_cruise = 22_000u64;
+    let mut d_down = d_pin;
+    while t_cruise <= 46_000 {
+        g.now_ms = t_cruise;
+        let wl = clf.step(&g, &cfg.game_tiers);
+        assert_eq!(wl.observed_kind, WorkloadKind::Game);
+        d_down = gov.evaluate(&g, &wl, &cfg, &rungs, &mut thermal, Some(d_down.effective_rung));
+        if d_down.effective_rung == 3 {
+            break;
+        }
+        t_cruise += 4_000;
+    }
+    assert_eq!(d_down.effective_rung, 3, "Should downshift R4 -> R3 under 4s Cruising cadence");
+
+    // Hold steady at R3 past the 10s bounce-back window (4s cruising ticks).
+    let mut t_settle = t_cruise + 4_000;
+    while t_settle <= t_cruise + 12_000 {
+        g.now_ms = t_settle;
+        let wl = clf.step(&g, &cfg.game_tiers);
+        let d_hold = gov.evaluate(&g, &wl, &cfg, &rungs, &mut thermal, Some(3));
+        assert_eq!(d_hold.effective_rung, 3);
+        t_settle += 4_000;
+    }
+
+    // FPS dip under 4s Cruising cadence -> enters Upshifting on tick 1, upshifts R3 -> R4 on tick 2 (>=2.5s).
+    g.fps_p50 = Some(130.0);
+    g.fps_low_p99 = Some(110.0);
+    g.gpu_util_pct = Some(88.0);
+    g.now_ms = t_settle;
+    let wl1 = clf.step(&g, &cfg.game_tiers);
+    let d_dip1 = gov.evaluate(&g, &wl1, &cfg, &rungs, &mut thermal, Some(3));
+    assert_eq!(d_dip1.phase, GovernorPhase::Upshifting);
+    assert_eq!(d_dip1.effective_rung, 3);
+
+    g.now_ms = t_settle + 4_000;
+    let wl2 = clf.step(&g, &cfg.game_tiers);
+    let d_dip2 = gov.evaluate(&g, &wl2, &cfg, &rungs, &mut thermal, Some(3));
+    assert_eq!(d_dip2.effective_rung, 4, "Should upshift R3 -> R4 on FPS dip under 4s cadence");
+}

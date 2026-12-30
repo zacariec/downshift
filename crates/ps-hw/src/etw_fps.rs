@@ -657,6 +657,7 @@ impl EtwFpsMonitor {
         let worker = match thread::Builder::new()
             .name("ps-v3-etw-dxgi".into())
             .spawn(move || {
+                crate::cpu_proc::enable_background_thread_eco_qos();
                 let _keep_alive = worker_state;
                 let handles = [PROCESSTRACE_HANDLE { Value: raw_val }];
                 unsafe {
