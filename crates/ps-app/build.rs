@@ -1,10 +1,14 @@
 fn main() {
     println!("cargo:rerun-if-changed=resources/app.manifest");
     println!("cargo:rerun-if-changed=resources/app.ico");
-    println!("cargo:rerun-if-changed=../../ui/index.html");
-    println!("cargo:rerun-if-changed=../../ui/tokens.css");
-    println!("cargo:rerun-if-changed=../../ui/fluent.css");
-    println!("cargo:rerun-if-changed=../../ui/app.js");
+    println!("cargo:rerun-if-changed=../../ui/app.slint");
+    println!("cargo:rerun-if-changed=../../ui/theme.slint");
+    println!("cargo:rerun-if-changed=../../ui/types.slint");
+    println!("cargo:rerun-if-changed=../../ui/components.slint");
+    println!("cargo:rerun-if-changed=../../ui/tray.slint");
+    println!("cargo:rerun-if-changed=../../ui/dashboard.slint");
+
+    slint_build::compile("../../ui/app.slint").expect("Failed to compile Slint UI");
 
     println!("cargo:rerun-if-env-changed=PS_BUILD_SHA");
     println!("cargo:rustc-env=PS_GITHUB_REPO=zacariec/downshift");

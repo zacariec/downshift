@@ -1,0 +1,33 @@
+// Downshift v3.4 — Typed Slint data structs matching V3UiSnapshot directly (zero JSON IPC)
+
+export struct RungItemData {
+    index: int,
+    code: string,
+    label: string,
+    detail: string,
+    available: bool,
+}
+
+export struct DecisionRowData {
+    time: string,
+    rung: string,
+    simulated: bool,
+    reason: string,
+    origin-tag: string,
+}
+
+export struct DisplayRowData {
+    id: string,
+    name: string,
+    spec: string,
+    tier-label: string,
+}
+
+export struct GameRuleRowData {
+    id: string,
+    exe: string,
+    tier: string,
+    hint: string,
+    has-learned: bool,
+    learned-label: string,
+}

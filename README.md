@@ -1,9 +1,10 @@
 # Downshift
 
-Adaptive Windows GPU and workload tuner written in Rust with native Win32/WebView2 surfaces, universal display refresh-rate detection, ETW DXGI frame pacing telemetry, Dynamic Island status pill, crash-safe journaled NVML control, and signed-hash GitHub Releases OTA updates.
+Adaptive Windows GPU and workload tuner written in pure Rust with a native Slint UI (`winit` + Windows 11 Acrylic/Mica backdrops, zero WebView2/browser engine), universal display refresh-rate detection, ETW DXGI frame pacing telemetry, Dynamic Island status pill, crash-safe journaled NVML control, and signed-hash GitHub Releases OTA updates.
 
 ## Highlights
 
+- **Pure native Rust + Slint UI:** Compiles modular `.slint` surfaces straight into the executable with declarative animations, in-memory telemetry sync (no JSON/JS bridge or browser runtime), Windows 11 Acrylic/Mica/Solid glass, 5 Arke accents, light/dark themes, and a dedicated Win32 shell thread for non-blocking tray, desktop dot, 2.8s preview pill, and global hotkeys.
 - **Universal hardware & display scaling:** Dynamically discovers each connected display's active resolution and refresh rate plus your NVIDIA GPU's native NVML power/clock bounds — no hardcoded GPU or monitor limits.
 - **Six normalized performance rungs (`R0`–`R5`):**
   - `R0` Idle quiet (releases clock locks for P8 deep idle)
@@ -32,11 +33,11 @@ Adaptive Windows GPU and workload tuner written in Rust with native Win32/WebVie
 | --- | --- |
 | `--dashboard` | Open directly to the Dashboard window |
 | `--read-only` | Start in strict read-only observe mode (zero NVML writes) |
-| `--smoke` | Run automated headless tray/WebView2/bitmap/sensor smoke check and exit |
+| `--smoke` | Run automated headless Win32 tray / Slint UI / bitmap / sensor smoke check and exit |
 
 ## Building from source (Windows)
 
-Requires Rust stable (`edition = "2024"`, MSVC toolchain) and Windows 10/11 with WebView2 Runtime.
+Requires Rust stable (`edition = "2024"`, MSVC toolchain) on Windows 10/11 (no WebView2 or browser runtime required).
 
 ```powershell
 # Build release binary, run workspace tests, and execute read-only smoke test
@@ -51,4 +52,4 @@ Release binaries are written to `target\release\Downshift.exe`.
 
 ## Automated releases
 
-Pushing a SemVer tag (`vX.Y.Z`) runs `.github/workflows/release.yml` on `windows-latest`, executes `cargo test --workspace` and `node --check ui/app.js`, compiles `Downshift.exe`, generates `Downshift-win64.exe` and `SHA256SUMS.txt`, and publishes the GitHub Release so existing installations receive the OTA update automatically.
+Pushing a SemVer tag (`vX.Y.Z`) runs `.github/workflows/release.yml` on `windows-latest`, executes `cargo test --workspace`, compiles `Downshift.exe`, generates `Downshift-win64.exe` and `SHA256SUMS.txt`, and publishes the GitHub Release so existing installations receive the OTA update automatically.

@@ -1,0 +1,274 @@
+// Downshift v3.4 — Native Tray Flyout Window (328 DIP standard / 304 DIP compact)
+
+import { ArkeTheme } from "theme.slint";
+import { RungItemData } from "types.slint";
+import {
+    SignalLed, PhaseBadge, IconButton, IconSettings, NoticeLine, DryRunLine,
+    MetricsBar, ModeToggle, RungRail, SegmentedControl, ArkeButton
+} from "components.slint";
+
+export component TrayWindow inherits Window {
+    title: "Downshift";
+    no-frame: true;
+    always-on-top: true;
+    background: transparent;
+    preferred-width: root.compact ? 304px : 328px;
+    preferred-height: root.compact ? 480px : 560px;
+    min-width: 280px;
+    min-height: 280px;
+    forward-focus: tray-scope;
+
+    // Layout & visibility
+    in property <bool> compact: false;
+    in property <bool> surface-visible: false;
+
+    // Header
+    in property <string> workload-label: "Downshift";
+    in property <string> signal: "active";
+    in property <bool> manual-hold: false;
+    in property <string> phase: "idle";
+    in property <string> phase-label: "";
+
+    // Body
+    in property <string> notice-text: "";
+    in property <bool> notice-warn: false;
+    in property <string> reason-text: "Observing current workload.";
+    in property <bool> is-dry-run: true;
+    in property <string> dry-run-line: "Dry run · observing without changing clocks";
+
+    // Metrics
+    in property <string> temp-value: "—";
+    in property <string> temp-unit: "";
+    in property <string> power-value: "—";
+    in property <string> power-unit: "";
+    in property <string> third-label: "GPU load";
+    in property <string> third-value: "—";
+    in property <string> third-unit: "";
+    in property <string> third-sub: "";
+    in property <bool> third-warn: false;
+
+    // Rung rail
+    in property <string> control-mode: "auto";
+    in property <int> active-rung: 0;
+    in property <int> proposed-rung: 0;
+    in property <int> ceiling-rung: -1;
+    in property <[RungItemData]> rungs: [];
+
+    // Context mode ("game" | "localAi" | "")
+    in property <string> mode-group: "";
+    in property <string> active-mode: "";
+    in property <string> ai-mode: "efficiency";
+
+    // Callbacks
+    callback open-dashboard(string);
+    callback dismiss();
+    callback control-mode-changed(string);
+    callback rung-selected(int);
+    callback game-mode-changed(string);
+    callback ai-mode-changed(string);
+
+    tray-scope := FocusScope {
+        width: 100%;
+        height: 100%;
+
+        key-pressed(ev) => {
+            if ev.text == Key.Escape {
+                root.dismiss();
+                return accept;
+            }
+            return reject;
+        }
+
+        Rectangle {
+            width: 100%;
+            height: 100%;
+            border-radius: ArkeTheme.r-paper;
+            background: ArkeTheme.overlay;
+            border-width: 1px;
+            border-color: ArkeTheme.line;
+            clip: true;
+
+            VerticalLayout {
+                spacing: 0px;
+
+                // Header (46px)
+                Rectangle {
+                    height: 46px;
+                    background: transparent;
+
+                    HorizontalLayout {
+                        padding-left: root.compact ? 12px : 15px;
+                        padding-right: root.compact ? 8px : 11px;
+                        spacing: 8px;
+
+                        SignalLed {
+                            y: (parent.height - self.height) / 2;
+                            signal: root.signal;
+                            manual-hold: root.manual-hold;
+                            phase: root.phase;
+                            surface-visible: root.surface-visible;
+                        }
+
+                        Text {
+                            horizontal-stretch: 1;
+                            text: root.workload-label;
+                            font-family: ArkeTheme.font-text;
+                            font-size: 15px;
+                            font-weight: 600;
+                            color: ArkeTheme.ink;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+
+                        PhaseBadge {
+                            y: (parent.height - self.height) / 2;
+                            phase: root.phase;
+                            label: root.phase-label;
+                        }
+
+                        IconButton {
+                            y: (parent.height - self.height) / 2;
+                            clicked => { root.open-dashboard("settings"); }
+
+                            IconSettings {
+                                x: (parent.width - self.width) / 2;
+                                y: (parent.height - self.height) / 2;
+                                stroke-color: ArkeTheme.sub;
+                            }
+                        }
+                    }
+                }
+
+                // Body (scrollable Flickable)
+                Flickable {
+                    vertical-stretch: 1;
+                    content-width: self.width;
+                    content-height: body-layout.preferred-height;
+
+                    body-layout := VerticalLayout {
+                        padding-left: root.compact ? 12px : 15px;
+                        padding-right: root.compact ? 12px : 15px;
+                        padding-bottom: 6px;
+                        spacing: 8px;
+
+                        NoticeLine {
+                            text: root.notice-text;
+                            warn: root.notice-warn;
+                        }
+
+                        Text {
+                            text: root.reason-text;
+                            font-family: ArkeTheme.font-text;
+                            font-size: 13px;
+                            color: ArkeTheme.ink;
+                            wrap: word-wrap;
+                        }
+
+                        DryRunLine {
+                            active: root.is-dry-run;
+                            text: root.dry-run-line;
+                        }
+
+                        MetricsBar {
+                            compact: true;
+                            temp-value: root.temp-value;
+                            temp-unit: root.temp-unit;
+                            power-value: root.power-value;
+                            power-unit: root.power-unit;
+                            third-label: root.third-label;
+                            third-value: root.third-value;
+                            third-unit: root.third-unit;
+                            third-sub: root.third-sub;
+                            third-warn: root.third-warn;
+                        }
+
+                        HorizontalLayout {
+                            spacing: 8px;
+
+                            Text {
+                                horizontal-stretch: 1;
+                                text: "Rung";
+                                font-family: ArkeTheme.font-text;
+                                font-size: 13px;
+                                font-weight: 600;
+                                color: ArkeTheme.ink;
+                                vertical-alignment: center;
+                            }
+
+                            ModeToggle {
+                                control-mode: root.control-mode;
+                                on-overlay: true;
+                                mode-changed(m) => { root.control-mode-changed(m); }
+                            }
+                        }
+
+                        RungRail {
+                            rungs: root.rungs;
+                            active-rung: root.active-rung;
+                            proposed-rung: root.proposed-rung;
+                            ceiling-rung: root.ceiling-rung;
+                            is-dry-run: root.is-dry-run;
+                            compact: true;
+                            overlay-track: true;
+                            rung-selected(idx) => { root.rung-selected(idx); }
+                        }
+
+                        if root.mode-group == "game": SegmentedControl {
+                            options: ["Competitive", "Smooth", "Heavy"];
+                            values: ["competitive", "smooth", "heavy"];
+                            current-value: root.active-mode != "" ? root.active-mode : "smooth";
+                            compact: true;
+                            fill: true;
+                            overlay-track: true;
+                            selected(val) => { root.game-mode-changed(val); }
+                        }
+
+                        if root.mode-group == "localAi": SegmentedControl {
+                            options: ["Efficiency", "Max", "Whisper"];
+                            values: ["efficiency", "max", "whisper"];
+                            current-value: root.ai-mode;
+                            compact: true;
+                            fill: true;
+                            overlay-track: true;
+                            selected(val) => { root.ai-mode-changed(val); }
+                        }
+                    }
+                }
+
+                // Footer
+                Rectangle {
+                    height: 1px;
+                    background: ArkeTheme.line;
+                }
+
+                Rectangle {
+                    height: 44px;
+                    background: transparent;
+
+                    HorizontalLayout {
+                        padding-left: root.compact ? 6px : 9px;
+                        padding-right: root.compact ? 6px : 9px;
+                        spacing: 8px;
+
+                        ArkeButton {
+                            y: (parent.height - self.height) / 2;
+                            text: "Open dashboard";
+                            quiet: true;
+                            show-go-icon: true;
+                            clicked => { root.open-dashboard("now"); }
+                        }
+
+                        Rectangle { horizontal-stretch: 1; }
+
+                        ArkeButton {
+                            y: (parent.height - self.height) / 2;
+                            text: "Rules";
+                            quiet: true;
+                            clicked => { root.open-dashboard("rules"); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

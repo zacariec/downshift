@@ -1,0 +1,1369 @@
+// Downshift v3.4 — Native Dashboard Window (940 × 700 DIP outer frame + opaque paper sheet)
+// Responsive: 190px left nav rail when width >= 640px; top nav bar when width < 640px.
+
+import { ArkeTheme } from "theme.slint";
+import { RungItemData, DecisionRowData, DisplayRowData, GameRuleRowData } from "types.slint";
+import {
+    IconApp, IconNow, IconRules, IconSettings, IconMin, IconMax, IconClose,
+    SignalLed, PhaseBadge, NoticeLine, DryRunLine, MetricsBar, ModeToggle, RungRail,
+    SegmentedControl, ArkeSwitch, ArkeSelect, ArkeButton, ThemeTile, AccentSwatch,
+    HotkeyRecorder
+} from "components.slint";
+
+component NavItem inherits Rectangle {
+    in property <string> label: "";
+    in property <string> page: "now";
+    in property <bool> active: false;
+    in property <bool> horizontal: false;
+    callback clicked(string);
+
+    height: root.horizontal ? 34px : 38px;
+    border-radius: ArkeTheme.r-control;
+    background:
+        root.active  ? ArkeTheme.wash :
+        ta.has-hover ? ArkeTheme.wash :
+                       transparent;
+
+    animate background { duration: ArkeTheme.dur-fast; easing: cubic-bezier(0.2, 0, 0, 1); }
+
+    // Active accent bar (left vertical in rail mode, bottom horizontal in compact mode)
+    if root.active && !root.horizontal: Rectangle {
+        x: 0px;
+        y: (parent.height - 17px) / 2;
+        width: 3px;
+        height: 17px;
+        border-radius: 2px;
+        background: ArkeTheme.accent;
+    }
+
+    if root.active && root.horizontal: Rectangle {
+        x: (parent.width - 22px) / 2;
+        y: parent.height - 2px;
+        width: 22px;
+        height: 2px;
+        border-radius: 1px;
+        background: ArkeTheme.accent;
+    }
+
+    HorizontalLayout {
+        padding-left: root.horizontal ? 8px : 14px;
+        padding-right: root.horizontal ? 8px : 14px;
+        spacing: root.horizontal ? 6px : 12px;
+        alignment: root.horizontal ? center : start;
+
+        if root.page == "now": IconNow {
+            y: (parent.height - self.height) / 2;
+            stroke-color: (root.active || ta.has-hover) ? ArkeTheme.ink : ArkeTheme.sub;
+        }
+        if root.page == "rules": IconRules {
+            y: (parent.height - self.height) / 2;
+            stroke-color: (root.active || ta.has-hover) ? ArkeTheme.ink : ArkeTheme.sub;
+        }
+        if root.page == "settings": IconSettings {
+            y: (parent.height - self.height) / 2;
+            stroke-color: (root.active || ta.has-hover) ? ArkeTheme.ink : ArkeTheme.sub;
+        }
+
+        Text {
+            text: root.label;
+            font-family: ArkeTheme.font-text;
+            font-size: root.horizontal ? 13px : 14px;
+            font-weight: root.active ? 500 : 400;
+            color: (root.active || ta.has-hover) ? ArkeTheme.ink : ArkeTheme.sub;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(root.page); }
+    }
+}
+
+component HairlineRow inherits Rectangle {
+    in property <string> label: "";
+    in property <string> sub-label: "";
+    in property <bool> sub-warn: false;
+    in property <bool> mono-label: false;
+    in property <string> chip-text: "";
+    in property <bool> stack: false;
+
+    property <length> top-h: label-col.preferred-height;
+    property <length> ctrl-w: ctrl-row.preferred-width;
+    property <length> ctrl-h: ctrl-row.preferred-height;
+
+    height: (root.stack
+        ? (root.top-h + root.ctrl-h + 24px)
+        : Math.max(48px, Math.max(root.top-h, root.ctrl-h) + 16px)) + 1px;
+    background: transparent;
+
+    label-col := VerticalLayout {
+        x: 0px;
+        y: root.stack ? 8px : (parent.height - 1px - self.height) / 2;
+        width: root.stack ? parent.width : Math.max(0px, parent.width - root.ctrl-w - 12px);
+        height: root.top-h;
+        spacing: 2px;
+
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: start;
+
+            Text {
+                text: root.label;
+                font-family: root.mono-label ? ArkeTheme.font-mono : ArkeTheme.font-text;
+                font-size: root.mono-label ? 12.5px : 14px;
+                color: ArkeTheme.ink;
+                overflow: elide;
+            }
+
+            if root.chip-text != "": Rectangle {
+                height: 20px;
+                width: chip-lbl.preferred-width + 14px;
+                border-radius: ArkeTheme.r-pill;
+                background: ArkeTheme.wash;
+
+                chip-lbl := Text {
+                    text: root.chip-text;
+                    font-family: ArkeTheme.font-text;
+                    font-size: 11.5px;
+                    font-weight: 500;
+                    color: ArkeTheme.sub;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        if root.sub-label != "": Text {
+            text: root.sub-label;
+            font-family: ArkeTheme.font-text;
+            font-size: 13px;
+            color: root.sub-warn ? ArkeTheme.signal-attention : ArkeTheme.sub;
+            wrap: word-wrap;
+        }
+    }
+
+    ctrl-row := HorizontalLayout {
+        x: root.stack ? 0px : Math.max(0px, parent.width - root.ctrl-w);
+        y: root.stack ? (root.top-h + 16px) : (parent.height - 1px - self.height) / 2;
+        width: root.stack ? Math.min(parent.width, root.ctrl-w) : root.ctrl-w;
+        height: root.ctrl-h;
+        spacing: 8px;
+        alignment: root.stack ? start : end;
+        @children
+    }
+
+    Rectangle {
+        x: 0px;
+        y: parent.height - 1px;
+        width: parent.width;
+        height: 1px;
+        background: ArkeTheme.line;
+    }
+}
+
+export component DashboardWindow inherits Window {
+    title: "Downshift";
+    no-frame: true;
+    background: transparent;
+    preferred-width: 940px;
+    preferred-height: 700px;
+    min-width: 340px;
+    min-height: 420px;
+
+    property <bool> is-narrow: root.width < 640px;
+
+    // Navigation & visibility
+    in-out property <string> active-page: "now";
+    changed active-page => {
+        content-flick.content-y = 0px;
+    }
+    in-out property <bool> advanced-open: false;
+    in property <bool> surface-visible: false;
+    in property <bool> is-maximized: false;
+    in property <string> mode: "observeOnly";
+
+    // Common notices
+    in property <string> notice-text: "";
+    in property <bool> notice-warn: false;
+    in property <string> update-notice-text: "";
+
+    // Now page
+    in property <string> workload-label: "Desktop";
+    in property <string> context-line: "";
+    in property <string> signal: "active";
+    in property <bool> manual-hold: false;
+    in property <string> phase: "idle";
+    in property <string> phase-label: "";
+    in property <string> control-mode: "auto";
+    in property <bool> is-dry-run: true;
+    in property <bool> is-stabilized: false;
+    in property <string> dry-run-line: "Dry run · observing without changing clocks";
+    in property <string> reason-text: "Observing current workload.";
+
+    in property <string> temp-value: "—";
+    in property <string> temp-unit: "";
+    in property <string> power-value: "—";
+    in property <string> power-unit: "";
+    in property <string> third-label: "GPU load";
+    in property <string> third-value: "—";
+    in property <string> third-unit: "";
+    in property <string> third-sub: "";
+    in property <bool> third-warn: false;
+
+    in property <[RungItemData]> rungs: [];
+    in property <int> active-rung: 0;
+    in property <int> proposed-rung: 0;
+    in property <int> ceiling-rung: -1;
+    in property <string> rung-detail-text: "R0 · Idle quiet";
+    in property <[DecisionRowData]> recent-decisions: [];
+
+    // Rules page
+    in property <[DisplayRowData]> displays: [];
+    in property <[GameRuleRowData]> game-rules: [];
+    in property <string> ai-mode: "efficiency";
+    in property <string> idle-delay-value: "120";
+    in property <string> idle-delay-label: "After 2 min";
+
+    // Settings — Dynamic Island
+    in property <string> island-behavior: "hover";
+    in property <string> island-placement: "bottomRight";
+    in property <bool> living-presence: true;
+
+    // Settings — Hotkey recorder
+    in property <bool> hotkey-enabled: false;
+    in property <bool> hotkey-recording: false;
+    in property <string> hotkey-field-text: "Off";
+    in property <bool> hotkey-field-empty: true;
+    in property <string> hotkey-status-text: "";
+    in property <bool> hotkey-status-error: false;
+    in property <bool> hotkey-can-clear: false;
+
+    // Settings — Appearance
+    in property <string> theme-pref: "system";
+    in property <string> accent-pref: "arkeCopper";
+    in property <string> glass-pref: "acrylic";
+
+    // Settings — Safety
+    in property <string> thermal-preset: "balanced76";
+    in property <bool> dry-run-setting: true;
+    in property <bool> dry-run-locked: true;
+    in property <string> dry-run-title: "Dry run (observe only)";
+    in property <string> dry-run-sub: "Run as administrator to enable live GPU control.";
+    in property <bool> show-elevate-btn: false;
+    in property <bool> show-restore-stock-btn: false;
+
+    // Settings — About & Updates
+    in property <string> about-version-label: "Downshift v3.4.0";
+    in property <string> about-repo-label: "zacariec/downshift";
+    in property <string> about-repo-url: "https://github.com/zacariec/downshift";
+    in property <string> update-status: "idle";
+    in property <string> update-status-text: "Not checked yet";
+    in property <bool> update-status-warn: false;
+    in property <bool> update-busy: false;
+    in property <bool> update-available: false;
+    in property <string> release-url: "";
+    in property <bool> auto-check-updates: true;
+
+    // Settings — Advanced
+    in property <string> cap-gpu-name: "";
+    in property <string> cap-gpu-status: "Unavailable";
+    in property <string> cap-nvml-status: "Unavailable";
+    in property <string> cap-etw-status: "Unavailable";
+    in property <string> cap-pdh-status: "Unavailable";
+    in property <string> cap-epp-status: "Observe only";
+    in property <string> cap-admin-status: "No";
+    in property <string> cap-hotkey-status: "Off";
+    in property <string> cap-preview-status: "";
+    in property <bool> p8-safe-idle: true;
+    in property <bool> nvenc-stream-bonus: false;
+    in property <bool> io-stability-pack: false;
+    in property <string> wireless-receiver: "None selected";
+
+    // Callbacks — Window chrome
+    callback drag-window();
+    callback resize-window(string);
+    callback window-minimize();
+    callback window-maximize();
+    callback window-close();
+
+    // Callbacks — Controls
+    callback page-changed(string);
+    callback control-mode-changed(string);
+    callback rung-selected(int);
+    callback rung-hovered(int);
+    callback game-rule-tier-changed(string, string);
+    callback reset-learned-rung(string);
+    callback ai-mode-changed(string);
+    callback idle-delay-changed(string);
+
+    // Callbacks — Island & Hotkey
+    callback island-behavior-changed(string);
+    callback island-placement-changed(string);
+    callback living-presence-toggled(bool);
+    callback hotkey-toggled(bool);
+    callback hotkey-start-recording();
+    callback hotkey-cancel-recording();
+    callback hotkey-clear();
+    callback hotkey-focus-lost();
+    callback hotkey-key-down(string, bool, bool, bool, bool, bool) -> bool;
+    callback hotkey-key-up(string, bool, bool, bool, bool, bool) -> bool;
+
+    // Callbacks — Appearance & Safety
+    callback theme-changed(string);
+    callback accent-changed(string);
+    callback glass-changed(string);
+    callback thermal-preset-changed(string);
+    callback dry-run-toggled(bool);
+    callback relaunch-elevated();
+    callback restore-stock();
+
+    // Callbacks — About & Updates
+    callback report-issue();
+    callback export-diagnostics();
+    callback open-external-url(string);
+    callback check-for-updates();
+    callback install-update();
+    callback auto-check-updates-toggled(bool);
+
+    // Callbacks — Advanced
+    callback advanced-option-bool(string, bool);
+    callback wireless-receiver-changed(string);
+
+    Rectangle {
+        x: 0px;
+        y: 0px;
+        width: 100%;
+        height: 100%;
+        border-radius: root.is-maximized ? 0px : ArkeTheme.r-paper;
+        background: ArkeTheme.frame;
+        border-width: root.is-maximized ? 0px : 1px;
+        border-color: ArkeTheme.line;
+        clip: true;
+
+        VerticalLayout {
+            padding: root.is-narrow ? 4px : 6px;
+            spacing: 0px;
+
+            // =================================================================
+            // Custom Titlebar
+            // =================================================================
+            Rectangle {
+                height: root.is-narrow ? 38px : 42px;
+                background: transparent;
+
+                HorizontalLayout {
+                    x: 0px;
+                    y: 0px;
+                    width: parent.width;
+                    height: parent.height;
+                    padding-left: root.is-narrow ? 8px : 10px;
+                    padding-right: 2px;
+                    padding-bottom: root.is-narrow ? 2px : 4px;
+                    spacing: 4px;
+
+                    // Draggable title region
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        background: transparent;
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: start;
+
+                            IconApp {
+                                y: (parent.height - self.height) / 2;
+                                size: 17px;
+                            }
+
+                            Text {
+                                text: "Downshift";
+                                font-family: ArkeTheme.font-text;
+                                font-size: 13px;
+                                font-weight: 400;
+                                color: ArkeTheme.ink;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        TouchArea {
+                            pointer-event(ev) => {
+                                if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left {
+                                    root.drag-window();
+                                }
+                            }
+                            double-clicked => { root.window-maximize(); }
+                        }
+                    }
+
+                    // Caption buttons
+                    HorizontalLayout {
+                        spacing: 0px;
+
+                        min-btn := Rectangle {
+                            width: 40px;
+                            height: 32px;
+                            y: (parent.height - self.height) / 2;
+                            border-radius: ArkeTheme.r-control;
+                            background: min-ta.has-hover ? ArkeTheme.wash : transparent;
+
+                            IconMin {
+                                x: (parent.width - self.width) / 2;
+                                y: (parent.height - self.height) / 2;
+                            }
+                            min-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.window-minimize(); }
+                            }
+                        }
+
+                        max-btn := Rectangle {
+                            width: 40px;
+                            height: 32px;
+                            y: (parent.height - self.height) / 2;
+                            border-radius: ArkeTheme.r-control;
+                            background: max-ta.has-hover ? ArkeTheme.wash : transparent;
+
+                            IconMax {
+                                x: (parent.width - self.width) / 2;
+                                y: (parent.height - self.height) / 2;
+                            }
+                            max-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.window-maximize(); }
+                            }
+                        }
+
+                        close-btn := Rectangle {
+                            width: 40px;
+                            height: 32px;
+                            y: (parent.height - self.height) / 2;
+                            border-radius: ArkeTheme.r-control;
+                            background: close-ta.has-hover ? ArkeTheme.close-hover : transparent;
+
+                            IconClose {
+                                x: (parent.width - self.width) / 2;
+                                y: (parent.height - self.height) / 2;
+                                stroke-color: close-ta.has-hover ? #ffffff : ArkeTheme.ink;
+                            }
+                            close-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.window-close(); }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Compact top nav bar when width < 640px
+            if root.is-narrow: HorizontalLayout {
+                padding-left: 2px;
+                padding-right: 2px;
+                padding-top: 2px;
+                padding-bottom: 6px;
+                spacing: 4px;
+
+                NavItem { horizontal-stretch: 1; horizontal: true; label: "Now"; page: "now"; active: root.active-page == "now"; clicked(p) => { root.page-changed(p); } }
+                NavItem { horizontal-stretch: 1; horizontal: true; label: "Rules"; page: "rules"; active: root.active-page == "rules"; clicked(p) => { root.page-changed(p); } }
+                NavItem { horizontal-stretch: 1; horizontal: true; label: "Settings"; page: "settings"; active: root.active-page == "settings"; clicked(p) => { root.page-changed(p); } }
+            }
+
+            // Main content area: side nav rail (>= 640px) + opaque paper sheet
+            HorizontalLayout {
+                vertical-stretch: 1;
+                spacing: 0px;
+
+                if !root.is-narrow: Rectangle {
+                    width: 190px;
+                    background: transparent;
+
+                    VerticalLayout {
+                        padding-top: 12px;
+                        padding-left: 4px;
+                        padding-right: 10px;
+                        padding-bottom: 8px;
+                        spacing: 3px;
+                        alignment: start;
+
+                        NavItem { label: "Now"; page: "now"; active: root.active-page == "now"; clicked(p) => { root.page-changed(p); } }
+                        NavItem { label: "Rules"; page: "rules"; active: root.active-page == "rules"; clicked(p) => { root.page-changed(p); } }
+                        NavItem { label: "Settings"; page: "settings"; active: root.active-page == "settings"; clicked(p) => { root.page-changed(p); } }
+                    }
+                }
+
+                // Opaque Arke paper sheet (single solid surface — never glass-on-glass)
+                paper := Rectangle {
+                    horizontal-stretch: 1;
+                    border-radius: ArkeTheme.r-paper;
+                    background: ArkeTheme.paper;
+                    border-width: 1px;
+                    border-color: ArkeTheme.line;
+                    clip: true;
+
+                    content-flick := Flickable {
+                        width: 100%;
+                        height: 100%;
+                        content-width: self.width;
+                        content-height:
+                            root.active-page == "rules"    ? rules-col.preferred-height :
+                            root.active-page == "settings" ? settings-col.preferred-height :
+                                                             now-col.preferred-height;
+
+                        // =====================================================
+                        // PAGE 1: NOW
+                        // =====================================================
+                        now-col := VerticalLayout {
+                            visible: root.active-page == "now";
+                            width: parent.width;
+                            padding-left: root.is-narrow ? 16px : 34px;
+                            padding-right: root.is-narrow ? 16px : 34px;
+                            padding-top: root.is-narrow ? 16px : 24px;
+                            padding-bottom: 32px;
+                            spacing: 0px;
+
+                            // Workload header
+                            HorizontalLayout {
+                                spacing: 12px;
+
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    spacing: 2px;
+
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        alignment: start;
+
+                                        SignalLed {
+                                            y: (parent.height - self.height) / 2;
+                                            signal: root.signal;
+                                            manual-hold: root.manual-hold;
+                                            phase: root.phase;
+                                            surface-visible: root.surface-visible;
+                                        }
+
+                                        Text {
+                                            text: root.workload-label;
+                                            font-family: ArkeTheme.font-display;
+                                            font-size: root.is-narrow ? 21px : 25px;
+                                            font-weight: 600;
+                                            letter-spacing: -0.45px;
+                                            color: ArkeTheme.ink;
+                                            overflow: elide;
+                                            vertical-alignment: center;
+                                        }
+
+                                        PhaseBadge {
+                                            y: (parent.height - self.height) / 2;
+                                            phase: root.phase;
+                                            label: root.phase-label;
+                                        }
+                                    }
+
+                                    if root.context-line != "": Text {
+                                        text: root.context-line;
+                                        font-family: ArkeTheme.font-text;
+                                        font-size: 13px;
+                                        color: ArkeTheme.ink-tertiary;
+                                        overflow: elide;
+                                    }
+                                }
+
+                                ModeToggle {
+                                    y: 4px;
+                                    control-mode: root.control-mode;
+                                    mode-changed(m) => { root.control-mode-changed(m); }
+                                }
+                            }
+
+                            NoticeLine {
+                                text: root.notice-text;
+                                warn: root.notice-warn;
+                            }
+
+                            if root.notice-text == "" && root.update-notice-text != "": NoticeLine {
+                                text: root.update-notice-text;
+                                warn: false;
+                            }
+
+                            Rectangle { height: root.is-dry-run ? 8px : 0px; }
+
+                            DryRunLine {
+                                active: root.is-dry-run;
+                                text: root.dry-run-line;
+                            }
+
+                            Rectangle { height: root.is-narrow ? 14px : 18px; }
+
+                            MetricsBar {
+                                compact: false;
+                                temp-value: root.temp-value;
+                                temp-unit: root.temp-unit;
+                                power-value: root.power-value;
+                                power-unit: root.power-unit;
+                                third-label: root.third-label;
+                                third-value: root.third-value;
+                                third-unit: root.third-unit;
+                                third-sub: root.third-sub;
+                                third-warn: root.third-warn;
+                            }
+
+                            // Why this rung
+                            Rectangle { height: 22px; }
+                            Text {
+                                text: "Why this rung";
+                                font-family: ArkeTheme.font-text;
+                                font-size: 16px;
+                                font-weight: 600;
+                                letter-spacing: -0.1px;
+                                color: ArkeTheme.ink;
+                            }
+                            Rectangle { height: 6px; }
+                            Text {
+                                text: root.is-stabilized ? (root.reason-text + " · Stabilized hold active") : root.reason-text;
+                                font-family: ArkeTheme.font-text;
+                                font-size: 14px;
+                                color: ArkeTheme.sub;
+                                wrap: word-wrap;
+                            }
+
+                            // Performance rung
+                            Rectangle { height: 20px; }
+                            HorizontalLayout {
+                                spacing: 8px;
+
+                                Text {
+                                    horizontal-stretch: 1;
+                                    text: "Performance rung";
+                                    font-family: ArkeTheme.font-text;
+                                    font-size: 14px;
+                                    font-weight: 600;
+                                    color: ArkeTheme.ink;
+                                }
+                                Text {
+                                    text: "Choose a rung to hold it";
+                                    font-family: ArkeTheme.font-text;
+                                    font-size: 13px;
+                                    color: ArkeTheme.sub;
+                                }
+                            }
+                            Rectangle { height: 10px; }
+                            RungRail {
+                                rungs: root.rungs;
+                                active-rung: root.active-rung;
+                                proposed-rung: root.proposed-rung;
+                                ceiling-rung: root.ceiling-rung;
+                                is-dry-run: root.is-dry-run;
+                                compact: false;
+                                rung-selected(idx) => { root.rung-selected(idx); }
+                                rung-hovered(idx) => { root.rung-hovered(idx); }
+                            }
+                            Rectangle { height: 8px; }
+                            Text {
+                                text: root.rung-detail-text;
+                                font-family: ArkeTheme.font-text;
+                                font-size: 13px;
+                                color: ArkeTheme.sub;
+                                overflow: elide;
+                            }
+
+                            // Recent decisions
+                            Rectangle { height: 22px; }
+                            Text {
+                                text: "Recent decisions";
+                                font-family: ArkeTheme.font-text;
+                                font-size: 16px;
+                                font-weight: 600;
+                                letter-spacing: -0.1px;
+                                color: ArkeTheme.ink;
+                            }
+                            Rectangle { height: 8px; }
+
+                            if root.recent-decisions.length == 0: Rectangle {
+                                VerticalLayout {
+                                    Rectangle { height: 1px; background: ArkeTheme.line; }
+                                    HorizontalLayout {
+                                        padding-top: 11px;
+                                        padding-bottom: 11px;
+                                        spacing: 10px;
+
+                                        Text { width: 72px; text: "—"; font-size: 13px; color: ArkeTheme.sub; }
+                                        Text { width: 44px; text: "—"; font-size: 14px; font-weight: 600; color: ArkeTheme.ink; }
+                                        Text { horizontal-stretch: 1; text: "No recent decisions recorded yet."; font-size: 13px; color: ArkeTheme.sub; }
+                                    }
+                                }
+                            }
+
+                            for dec in root.recent-decisions: Rectangle {
+                                VerticalLayout {
+                                    Rectangle { height: 1px; background: ArkeTheme.line; }
+                                    HorizontalLayout {
+                                        padding-top: 11px;
+                                        padding-bottom: 11px;
+                                        spacing: root.is-narrow ? 6px : 10px;
+
+                                        Text {
+                                            width: root.is-narrow ? 64px : 72px;
+                                            text: dec.time;
+                                            font-family: ArkeTheme.font-text;
+                                            font-size: 13px;
+                                            color: ArkeTheme.sub;
+                                        }
+
+                                        HorizontalLayout {
+                                            width: root.is-narrow ? 38px : 44px;
+                                            spacing: 4px;
+                                            alignment: start;
+
+                                            Text {
+                                                text: dec.rung;
+                                                font-family: ArkeTheme.font-text;
+                                                font-size: root.is-narrow ? 13px : 14px;
+                                                font-weight: 600;
+                                                color: ArkeTheme.ink;
+                                            }
+                                            if dec.simulated: Rectangle {
+                                                y: 6px;
+                                                width: 5px;
+                                                height: 5px;
+                                                border-radius: 3px;
+                                                border-width: 1px;
+                                                border-color: ArkeTheme.ink;
+                                                background: transparent;
+                                            }
+                                        }
+
+                                        Text {
+                                            horizontal-stretch: 1;
+                                            text: dec.origin-tag != "" ? (dec.reason + "  " + dec.origin-tag) : dec.reason;
+                                            font-family: ArkeTheme.font-text;
+                                            font-size: root.is-narrow ? 13px : 14px;
+                                            color: ArkeTheme.ink;
+                                            wrap: word-wrap;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // =====================================================
+                        // PAGE 2: RULES
+                        // =====================================================
+                        rules-col := VerticalLayout {
+                            visible: root.active-page == "rules";
+                            width: parent.width;
+                            padding-left: root.is-narrow ? 16px : 34px;
+                            padding-right: root.is-narrow ? 16px : 34px;
+                            padding-top: root.is-narrow ? 16px : 24px;
+                            padding-bottom: 32px;
+                            spacing: 0px;
+
+                            Text {
+                                text: "Rules";
+                                font-family: ArkeTheme.font-display;
+                                font-size: root.is-narrow ? 21px : 25px;
+                                font-weight: 600;
+                                letter-spacing: -0.45px;
+                                color: ArkeTheme.ink;
+                            }
+
+                            NoticeLine { text: root.notice-text; warn: root.notice-warn; }
+
+                            Rectangle { height: 22px; }
+                            Text {
+                                text: "Detected displays";
+                                font-family: ArkeTheme.font-text;
+                                font-size: 16px;
+                                font-weight: 600;
+                                color: ArkeTheme.ink;
+                            }
+                            Rectangle { height: 6px; }
+
+                            if root.displays.length == 0: HairlineRow {
+                                sub-label: "No displays detected yet.";
+                            }
+
+                            for d in root.displays: HairlineRow {
+                                label: d.name;
+                                sub-label: d.spec;
+
+                                Text {
+                                    text: d.tier-label;
+                                    font-family: ArkeTheme.font-text;
+                                    font-size: 13px;
+                                    color: ArkeTheme.sub;
+                                    vertical-alignment: center;
+                                }
+                            }
+
+                            Rectangle { height: 22px; }
+                            Text {
+                                text: "Games";
+                                font-family: ArkeTheme.font-text;
+                                font-size: 16px;
+                                font-weight: 600;
+                                color: ArkeTheme.ink;
+                            }
+                            Rectangle { height: 6px; }
+
+                            if root.game-rules.length == 0: HairlineRow {
+                                sub-label: "No game overrides configured.";
+                            }
+
+                            for g in root.game-rules: HairlineRow {
+                                label: g.exe;
+                                mono-label: true;
+                                chip-text: g.has-learned ? g.learned-label : "";
+                                sub-label: g.hint;
+                                stack: root.is-narrow;
+
+                                if g.has-learned: ArkeButton {
+                                    y: (parent.height - self.height) / 2;
+                                    text: "Reset";
+                                    quiet: true;
+                                    clicked => { root.reset-learned-rung(g.exe); }
+                                }
+
+                                SegmentedControl {
+                                    y: (parent.height - self.height) / 2;
+                                    options: ["Auto", "Comp", "Smooth", "Heavy"];
+                                    values: ["auto", "competitive", "smooth", "heavy"];
+                                    current-value: g.tier;
+                                    compact: root.is-narrow;
+                                    selected(val) => { root.game-rule-tier-changed(g.exe, val); }
+                                }
+                            }
+
+                            Rectangle { height: 22px; }
+                            Text {
+                                text: "Other workloads";
+                                font-family: ArkeTheme.font-text;
+                                font-size: 16px;
+                                font-weight: 600;
+                                color: ArkeTheme.ink;
+                            }
+                            Rectangle { height: 6px; }
+
+                            HairlineRow {
+                                label: "Local AI";
+                                stack: root.is-narrow;
+
+                                SegmentedControl {
+                                    y: (parent.height - self.height) / 2;
+                                    options: ["Efficiency", "Max", "Whisper"];
+                                    values: ["efficiency", "max", "whisper"];
+                                    current-value: root.ai-mode;
+                                    selected(val) => { root.ai-mode-changed(val); }
+                                }
+                            }
+
+                            HairlineRow {
+                                label: "Idle quiet";
+                                sub-label: "Playback keeps the GPU awake.";
+                                stack: root.is-narrow;
+
+                                ArkeSelect {
+                                    y: (parent.height - self.height) / 2;
+                                    labels: ["After 1 min", "After 2 min", "After 5 min", "Off"];
+                                    values: ["60", "120", "300", "0"];
+                                    current-value: root.idle-delay-value;
+                                    display-text: root.idle-delay-label;
+                                    open-above: true;
+                                    selected(val) => { root.idle-delay-changed(val); }
+                                }
+                            }
+                        }
+
+                        // =====================================================
+                        // PAGE 3: SETTINGS (+ collapsible Advanced)
+                        // =====================================================
+                        settings-col := VerticalLayout {
+                            visible: root.active-page == "settings";
+                            width: parent.width;
+                            padding-left: root.is-narrow ? 16px : 34px;
+                            padding-right: root.is-narrow ? 16px : 34px;
+                            padding-top: root.is-narrow ? 16px : 24px;
+                            padding-bottom: 32px;
+                            spacing: 0px;
+
+                            Text {
+                                text: "Settings";
+                                font-family: ArkeTheme.font-display;
+                                font-size: root.is-narrow ? 21px : 25px;
+                                font-weight: 600;
+                                letter-spacing: -0.45px;
+                                color: ArkeTheme.ink;
+                            }
+
+                            NoticeLine { text: root.notice-text; warn: root.notice-warn; }
+
+                            // Dynamic Island
+                            Rectangle { height: 22px; }
+                            Text {
+                                text: "Dynamic Island";
+                                font-family: ArkeTheme.font-text;
+                                font-size: 16px;
+                                font-weight: 600;
+                                color: ArkeTheme.ink;
+                            }
+                            Rectangle { height: 6px; }
+
+                            HairlineRow {
+                                label: "Behavior";
+                                stack: root.is-narrow;
+
+                                SegmentedControl {
+                                    y: (parent.height - self.height) / 2;
+                                    options: ["Hover peek + click", "Click only", "Off"];
+                                    values: ["hover", "click", "off"];
+                                    current-value: root.island-behavior;
+                                    compact: root.is-narrow;
+                                    selected(val) => { root.island-behavior-changed(val); }
+                                }
+                            }
+
+                            HairlineRow {
+                                label: "Placement";
+                                stack: root.is-narrow;
+
+                                SegmentedControl {
+                                    y: (parent.height - self.height) / 2;
+                                    options: ["Bottom-right", "Top-center"];
+                                    values: ["bottomRight", "topCenter"];
+                                    current-value: root.island-placement;
+                                    selected(val) => { root.island-placement-changed(val); }
+                                }
+                            }
+
+                            HairlineRow {
+                                label: "Auto-hide in fullscreen games";
+                                sub-label: "Keeps desktop surfaces out of fullscreen games.";
+
+                                ArkeSwitch {
+                                    y: (parent.height - self.height) / 2;
+                                    checked: true;
+                                    enabled: false;
+                                }
+                            }
+
+                            HairlineRow {
+                                label: "Living presence";
+                                sub-label: "Contact-only response on the desktop dot. No background polling.";
+
+                                ArkeSwitch {
+                                    y: (parent.height - self.height) / 2;
+                                    checked: root.living-presence;
+                                    toggled(v) => { root.living-presence-toggled(v); }
+                                }
+                            }
+
+                            HotkeyRecorder {
+                                enabled: root.hotkey-enabled;
+                                recording: root.hotkey-recording;
+                                field-text: root.hotkey-field-text;
+                                field-empty: root.hotkey-field-empty;
+                                status-text: root.hotkey-status-text;
+                                status-error: root.hotkey-status-error;
+                                can-clear: root.hotkey-can-clear;
+                                toggle-enabled(v) => { root.hotkey-toggled(v); }
+                                start-recording() => { root.hotkey-start-recording(); }
+                                cancel-recording() => { root.hotkey-cancel-recording(); }
+                                clear-hotkey() => { root.hotkey-clear(); }
+                                focus-lost() => { root.hotkey-focus-lost(); }
+                                key-down(t, c, s, a, m, r) => { return root.hotkey-key-down(t, c, s, a, m, r); }
+                                key-up(t, c, s, a, m, r) => { return root.hotkey-key-up(t, c, s, a, m, r); }
+                            }
+
+                            // Appearance
+                            Rectangle { height: 22px; }
+                            Text {
+                                text: "Appearance";
+                                font-family: ArkeTheme.font-text;
+                                font-size: 16px;
+                                font-weight: 600;
+                                color: ArkeTheme.ink;
+                            }
+                            Rectangle { height: 6px; }
+
+                            HairlineRow {
+                                label: "Theme";
+                                stack: root.is-narrow;
+
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    ThemeTile {
+                                        label: "System";
+                                        value: "system";
+                                        selected: root.theme-pref == "system";
+                                        sample: @linear-gradient(90deg, #f5f1ed 0%, #f5f1ed 50%, #302f30 50%, #302f30 100%);
+                                        clicked(v) => { root.theme-changed(v); }
+                                    }
+                                    ThemeTile {
+                                        label: "Dark";
+                                        value: "dark";
+                                        selected: root.theme-pref == "dark";
+                                        sample: #302f30;
+                                        clicked(v) => { root.theme-changed(v); }
+                                    }
+                                    ThemeTile {
+                                        label: "Light";
+                                        value: "light";
+                                        selected: root.theme-pref == "light";
+                                        sample: #f5f1ed;
+                                        clicked(v) => { root.theme-changed(v); }
+                                    }
+                                }
+                            }
+
+                            HairlineRow {
+                                label: "Accent";
+                                sub-label: ArkeTheme.accent-label;
+                                stack: root.is-narrow;
+
+                                HorizontalLayout {
+                                    spacing: 4px;
+                                    AccentSwatch { value: "winBlue"; swatch-color: ArkeTheme.accent-winBlue; selected: root.accent-pref == "winBlue"; clicked(v) => { root.accent-changed(v); } }
+                                    AccentSwatch { value: "arkeCopper"; swatch-color: ArkeTheme.accent-arkeCopper; selected: root.accent-pref == "arkeCopper"; clicked(v) => { root.accent-changed(v); } }
+                                    AccentSwatch { value: "graphite"; swatch-color: ArkeTheme.accent-graphite; selected: root.accent-pref == "graphite"; clicked(v) => { root.accent-changed(v); } }
+                                    AccentSwatch { value: "slateIndigo"; swatch-color: ArkeTheme.accent-slateIndigo; selected: root.accent-pref == "slateIndigo"; clicked(v) => { root.accent-changed(v); } }
+                                    AccentSwatch { value: "deepPine"; swatch-color: ArkeTheme.accent-deepPine; selected: root.accent-pref == "deepPine"; clicked(v) => { root.accent-changed(v); } }
+                                }
+                            }
+
+                            HairlineRow {
+                                label: "Window glass";
+                                stack: root.is-narrow;
+
+                                SegmentedControl {
+                                    y: (parent.height - self.height) / 2;
+                                    options: ["Acrylic", "Mica", "Solid"];
+                                    values: ["acrylic", "mica", "solid"];
+                                    current-value: root.glass-pref;
+                                    selected(val) => { root.glass-changed(val); }
+                                }
+                            }
+
+                            // Safety
+                            Rectangle { height: 22px; }
+                            Text {
+                                text: "Safety";
+                                font-family: ArkeTheme.font-text;
+                                font-size: 16px;
+                                font-weight: 600;
+                                color: ArkeTheme.ink;
+                            }
+                            Rectangle { height: 6px; }
+
+                            HairlineRow {
+                                label: "Thermal limit";
+                                stack: root.is-narrow;
+
+                                SegmentedControl {
+                                    y: (parent.height - self.height) / 2;
+                                    options: ["Cool 72°C", "Balanced 76°C", "High 80°C"];
+                                    values: ["cool72", "balanced76", "high80"];
+                                    current-value: root.thermal-preset;
+                                    compact: root.is-narrow;
+                                    selected(val) => { root.thermal-preset-changed(val); }
+                                }
+                            }
+
+                            HairlineRow {
+                                label: root.dry-run-title;
+                                sub-label: root.dry-run-sub;
+                                stack: root.is-narrow;
+
+                                if root.show-elevate-btn: ArkeButton {
+                                    y: (parent.height - self.height) / 2;
+                                    text: "Restart as admin";
+                                    clicked => { root.relaunch-elevated(); }
+                                }
+
+                                if root.show-restore-stock-btn: ArkeButton {
+                                    y: (parent.height - self.height) / 2;
+                                    text: "Restore stock";
+                                    clicked => { root.restore-stock(); }
+                                }
+
+                                ArkeSwitch {
+                                    y: (parent.height - self.height) / 2;
+                                    checked: root.dry-run-setting;
+                                    enabled: !root.dry-run-locked;
+                                    toggled(v) => { root.dry-run-toggled(v); }
+                                }
+                            }
+
+                            // About
+                            Rectangle { height: 22px; }
+                            Text {
+                                text: "About";
+                                font-family: ArkeTheme.font-text;
+                                font-size: 16px;
+                                font-weight: 600;
+                                color: ArkeTheme.ink;
+                            }
+                            Rectangle { height: 6px; }
+
+                            HairlineRow {
+                                label: root.about-version-label;
+                                sub-label: root.about-repo-label;
+                                stack: root.is-narrow;
+
+                                ArkeButton {
+                                    y: (parent.height - self.height) / 2;
+                                    text: "Report issue";
+                                    clicked => { root.report-issue(); }
+                                }
+                                ArkeButton {
+                                    y: (parent.height - self.height) / 2;
+                                    text: "Save logs";
+                                    clicked => { root.export-diagnostics(); }
+                                }
+                                ArkeButton {
+                                    y: (parent.height - self.height) / 2;
+                                    text: "GitHub";
+                                    clicked => { root.open-external-url(root.about-repo-url); }
+                                }
+                            }
+
+                            HairlineRow {
+                                label: "Updates";
+                                sub-label: root.update-status-text;
+                                sub-warn: root.update-status-warn;
+                                stack: root.is-narrow;
+
+                                if root.release-url != "": ArkeButton {
+                                    y: (parent.height - self.height) / 2;
+                                    text: "Release notes";
+                                    quiet: true;
+                                    clicked => { root.open-external-url(root.release-url); }
+                                }
+
+                                if root.update-available: ArkeButton {
+                                    y: (parent.height - self.height) / 2;
+                                    text: "Update & restart";
+                                    clicked => { root.install-update(); }
+                                }
+
+                                if !root.update-available: ArkeButton {
+                                    y: (parent.height - self.height) / 2;
+                                    text: "Check for updates";
+                                    enabled: !root.update-busy;
+                                    clicked => { root.check-for-updates(); }
+                                }
+                            }
+
+                            HairlineRow {
+                                label: "Check for updates automatically";
+                                sub-label: "Checks GitHub Releases in the background. Never installs without your click.";
+
+                                ArkeSwitch {
+                                    y: (parent.height - self.height) / 2;
+                                    checked: root.auto-check-updates;
+                                    toggled(v) => { root.auto-check-updates-toggled(v); }
+                                }
+                            }
+
+                            // Collapsible Advanced disclosure
+                            Rectangle { height: 8px; }
+                            adv-header := Rectangle {
+                                height: 42px;
+                                background: adv-ta.has-hover ? ArkeTheme.wash : transparent;
+
+                                HorizontalLayout {
+                                    padding-top: 10px;
+                                    padding-bottom: 6px;
+                                    spacing: 8px;
+
+                                    Path {
+                                        y: (parent.height - 8px) / 2;
+                                        width: 8px;
+                                        height: 8px;
+                                        viewbox-x: 0;
+                                        viewbox-y: 0;
+                                        viewbox-width: 8;
+                                        viewbox-height: 8;
+                                        commands: root.advanced-open ? "M1 2.5L4 5.5L7 2.5" : "M2.5 1L5.5 4L2.5 7";
+                                        stroke: ArkeTheme.sub;
+                                        stroke-width: 1.5px;
+                                        fill: transparent;
+                                        stroke-line-cap: round;
+                                        stroke-line-join: round;
+                                    }
+
+                                    Text {
+                                        horizontal-stretch: 1;
+                                        text: "Advanced";
+                                        font-family: ArkeTheme.font-text;
+                                        font-size: 14px;
+                                        font-weight: 600;
+                                        color: ArkeTheme.ink;
+                                        vertical-alignment: center;
+                                    }
+                                }
+
+                                if !root.advanced-open: Rectangle {
+                                    y: parent.height - 1px;
+                                    height: 1px;
+                                    background: ArkeTheme.line;
+                                }
+
+                                adv-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.advanced-open = !root.advanced-open; }
+                                }
+                            }
+
+                            if root.advanced-open: VerticalLayout {
+                                spacing: 0px;
+
+                                Rectangle { height: 14px; }
+                                Text {
+                                    text: "Hardware capabilities";
+                                    font-family: ArkeTheme.font-text;
+                                    font-size: 16px;
+                                    font-weight: 600;
+                                    color: ArkeTheme.ink;
+                                }
+                                Rectangle { height: 6px; }
+
+                                HairlineRow {
+                                    label: "GPU";
+                                    sub-label: root.cap-gpu-name;
+                                    Text { text: root.cap-gpu-status; font-size: 13px; color: ArkeTheme.sub; vertical-alignment: center; }
+                                }
+                                HairlineRow {
+                                    label: "NVML";
+                                    Text { text: root.cap-nvml-status; font-size: 13px; color: ArkeTheme.sub; vertical-alignment: center; }
+                                }
+                                HairlineRow {
+                                    label: "ETW FPS";
+                                    Text { text: root.cap-etw-status; font-size: 13px; color: ArkeTheme.sub; vertical-alignment: center; }
+                                }
+                                HairlineRow {
+                                    label: "WDDM PDH";
+                                    Text { text: root.cap-pdh-status; font-size: 13px; color: ArkeTheme.sub; vertical-alignment: center; }
+                                }
+                                HairlineRow {
+                                    label: "CPU PERFEPP";
+                                    Text { text: root.cap-epp-status; font-size: 13px; color: ArkeTheme.sub; vertical-alignment: center; }
+                                }
+                                HairlineRow {
+                                    label: "Admin";
+                                    if root.show-elevate-btn: ArkeButton {
+                                        y: (parent.height - self.height) / 2;
+                                        text: "Restart as admin";
+                                        clicked => { root.relaunch-elevated(); }
+                                    }
+                                    Text { text: root.cap-admin-status; font-size: 13px; color: ArkeTheme.sub; vertical-alignment: center; }
+                                }
+                                HairlineRow {
+                                    label: "Fullscreen hotkey";
+                                    sub-label: root.cap-preview-status;
+                                    Text { text: root.cap-hotkey-status; font-size: 13px; color: ArkeTheme.sub; vertical-alignment: center; }
+                                }
+                                HairlineRow {
+                                    label: "P8-safe idle";
+                                    sub-label: "Release clock locks during deep idle.";
+                                    ArkeSwitch {
+                                        y: (parent.height - self.height) / 2;
+                                        checked: root.p8-safe-idle;
+                                        toggled(v) => { root.advanced-option-bool("p8SafeIdle", v); }
+                                    }
+                                }
+                                HairlineRow {
+                                    label: "NVENC stream +1 rung";
+                                    ArkeSwitch {
+                                        y: (parent.height - self.height) / 2;
+                                        checked: root.nvenc-stream-bonus;
+                                        toggled(v) => { root.advanced-option-bool("nvencStreamBonus", v); }
+                                    }
+                                }
+                                HairlineRow {
+                                    label: "USB / PCIe stability pack";
+                                    ArkeSwitch {
+                                        y: (parent.height - self.height) / 2;
+                                        checked: root.io-stability-pack;
+                                        toggled(v) => { root.advanced-option-bool("ioStabilityPack", v); }
+                                    }
+                                }
+                                HairlineRow {
+                                    label: "Wireless dongle guard";
+                                    sub-label: "Only the selected receiver is guarded.";
+                                    stack: root.is-narrow;
+                                    ArkeSelect {
+                                        y: (parent.height - self.height) / 2;
+                                        labels: ["None selected", "USB receiver 1", "USB receiver 2"];
+                                        values: ["None selected", "USB receiver 1", "USB receiver 2"];
+                                        current-value: root.wireless-receiver;
+                                        display-text: root.wireless-receiver;
+                                        open-above: true;
+                                        selected(v) => { root.wireless-receiver-changed(v); }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Borderless window edge & corner resize handles (disabled when maximized)
+        if !root.is-maximized: TouchArea {
+            x: 8px; y: 0px; width: parent.width - 16px; height: 4px;
+            mouse-cursor: ns-resize;
+            pointer-event(ev) => {
+                if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left { root.resize-window("n"); }
+            }
+        }
+        if !root.is-maximized: TouchArea {
+            x: 8px; y: parent.height - 5px; width: parent.width - 16px; height: 5px;
+            mouse-cursor: ns-resize;
+            pointer-event(ev) => {
+                if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left { root.resize-window("s"); }
+            }
+        }
+        if !root.is-maximized: TouchArea {
+            x: 0px; y: 8px; width: 5px; height: parent.height - 16px;
+            mouse-cursor: ew-resize;
+            pointer-event(ev) => {
+                if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left { root.resize-window("w"); }
+            }
+        }
+        if !root.is-maximized: TouchArea {
+            x: parent.width - 5px; y: 8px; width: 5px; height: parent.height - 16px;
+            mouse-cursor: ew-resize;
+            pointer-event(ev) => {
+                if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left { root.resize-window("e"); }
+            }
+        }
+        if !root.is-maximized: TouchArea {
+            x: 0px; y: 0px; width: 8px; height: 8px;
+            mouse-cursor: nwse-resize;
+            pointer-event(ev) => {
+                if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left { root.resize-window("nw"); }
+            }
+        }
+        if !root.is-maximized: TouchArea {
+            x: parent.width - 8px; y: 0px; width: 8px; height: 8px;
+            mouse-cursor: nesw-resize;
+            pointer-event(ev) => {
+                if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left { root.resize-window("ne"); }
+            }
+        }
+        if !root.is-maximized: TouchArea {
+            x: 0px; y: parent.height - 8px; width: 8px; height: 8px;
+            mouse-cursor: nesw-resize;
+            pointer-event(ev) => {
+                if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left { root.resize-window("sw"); }
+            }
+        }
+        if !root.is-maximized: TouchArea {
+            x: parent.width - 8px; y: parent.height - 8px; width: 8px; height: 8px;
+            mouse-cursor: nwse-resize;
+            pointer-event(ev) => {
+                if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left { root.resize-window("se"); }
+            }
+        }
+    }
+}

@@ -7,7 +7,7 @@ members = [
 resolver = "2"
 
 [workspace.package]
-version = "3.3.0"
+version = "3.4.0"
 edition = "2024"
 
 [workspace.dependencies]
@@ -19,11 +19,12 @@ semver = "1.0"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 sha2 = "0.11"
+slint = { version = "1.19.1", features = ["raw-window-handle-06", "unstable-winit-030", "software-renderer-path"] }
+slint-build = "1.19.1"
 thiserror = "2.0"
 uuid = { version = "1.11", features = ["v4", "serde"] }
 windows = "0.62"
 winresource = "0.1"
-wry = { version = "0.58", default-features = false }
 
 [profile.release]
 lto = "thin"

@@ -1,0 +1,1176 @@
+// Downshift v3.4 — Modular Arke UI Components (vector paths, native motion, zero slop)
+
+import { ArkeTheme } from "theme.slint";
+import { RungItemData } from "types.slint";
+
+// =========================================================================
+// Crisp Vector Icons (exact SVG paths from app.js)
+// =========================================================================
+export component IconApp inherits Rectangle {
+    in property <length> size: 17px;
+    in property <color> stroke-color: ArkeTheme.accent;
+    width: root.size;
+    height: root.size;
+    background: transparent;
+
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: "M4 18V12M10 18V5M16 18V9M22 18V3";
+        stroke: root.stroke-color;
+        stroke-width: 2.5px;
+        fill: transparent;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+    }
+}
+
+export component IconNow inherits Rectangle {
+    in property <length> size: 17px;
+    in property <color> stroke-color: ArkeTheme.sub;
+    width: root.size;
+    height: root.size;
+    background: transparent;
+
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: "M2 12h5l3-8 4 16 3-8h5";
+        stroke: root.stroke-color;
+        stroke-width: 1.55px;
+        fill: transparent;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+    }
+}
+
+export component IconRules inherits Rectangle {
+    in property <length> size: 17px;
+    in property <color> stroke-color: ArkeTheme.sub;
+    width: root.size;
+    height: root.size;
+    background: transparent;
+
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: "M3 6h6m4 0h8M9 4v4h4V4zM3 17h11m4 0h3m-7-2v4h4v-4z";
+        stroke: root.stroke-color;
+        stroke-width: 1.55px;
+        fill: transparent;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+    }
+}
+
+export component IconSettings inherits Rectangle {
+    in property <length> size: 17px;
+    in property <color> stroke-color: ArkeTheme.sub;
+    width: root.size;
+    height: root.size;
+    background: transparent;
+
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: "M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0z M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.09a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.09a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z";
+        stroke: root.stroke-color;
+        stroke-width: 1.55px;
+        fill: transparent;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+    }
+}
+
+export component IconGo inherits Rectangle {
+    in property <length> size: 14px;
+    in property <color> stroke-color: ArkeTheme.ink;
+    width: root.size;
+    height: root.size;
+    background: transparent;
+
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: "M6 18L18 6M7 6h11v11";
+        stroke: root.stroke-color;
+        stroke-width: 1.7px;
+        fill: transparent;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+    }
+}
+
+export component IconMin inherits Rectangle {
+    in property <color> stroke-color: ArkeTheme.ink;
+    width: 10px;
+    height: 10px;
+    background: transparent;
+
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 10;
+        viewbox-height: 10;
+        commands: "M1 5L9 5";
+        stroke: root.stroke-color;
+        stroke-width: 1px;
+        fill: transparent;
+    }
+}
+
+export component IconMax inherits Rectangle {
+    in property <color> stroke-color: ArkeTheme.ink;
+    width: 10px;
+    height: 10px;
+    background: transparent;
+
+    Rectangle {
+        x: 1.5px;
+        y: 1.5px;
+        width: 7px;
+        height: 7px;
+        border-radius: 0.5px;
+        border-width: 1px;
+        border-color: root.stroke-color;
+        background: transparent;
+    }
+}
+
+export component IconClose inherits Rectangle {
+    in property <color> stroke-color: ArkeTheme.ink;
+    width: 10px;
+    height: 10px;
+    background: transparent;
+
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 10;
+        viewbox-height: 10;
+        commands: "M1.5 1.5L8.5 8.5M8.5 1.5L1.5 8.5";
+        stroke: root.stroke-color;
+        stroke-width: 1.1px;
+        fill: transparent;
+    }
+}
+
+// =========================================================================
+// SignalLed — 7px hardware LED + hold ring + 0%-idle-CPU breathing pulse
+// =========================================================================
+export component SignalLed inherits Rectangle {
+    in property <string> signal: "active";
+    in property <bool> manual-hold: false;
+    in property <string> phase: "idle";
+    in property <bool> surface-visible: true;
+
+    width: 13px;
+    height: 13px;
+    background: transparent;
+
+    property <bool> pulsing: root.surface-visible && root.phase == "calibrating" && !ArkeTheme.reduced-motion;
+    property <bool> pulse-dim: false;
+
+    Timer {
+        interval: 900ms;
+        running: root.pulsing;
+        triggered => {
+            root.pulse-dim = !root.pulse-dim;
+        }
+    }
+
+    // Subtle outer ring when Manual hold is active
+    Rectangle {
+        visible: root.manual-hold;
+        x: 0px;
+        y: 0px;
+        width: 13px;
+        height: 13px;
+        border-radius: 7px;
+        border-width: 1px;
+        border-color: ArkeTheme.sub;
+        background: transparent;
+    }
+
+    // Core 7px LED
+    Rectangle {
+        x: 3px;
+        y: 3px;
+        width: 7px;
+        height: 7px;
+        border-radius: 4px;
+        background: ArkeTheme.signal-color(root.signal);
+        opacity: root.pulsing && root.pulse-dim ? 0.45 : 1.0;
+
+        animate background { duration: ArkeTheme.dur-thumb; easing: cubic-bezier(0.2, 0, 0, 1); }
+        animate opacity { duration: root.pulsing ? 900ms : 0ms; easing: ease-in-out; }
+    }
+}
+
+// =========================================================================
+// PhaseBadge — Pill badge for non-idle governor phases
+// =========================================================================
+export component PhaseBadge inherits Rectangle {
+    in property <string> phase: "idle";
+    in property <string> label: "";
+
+    property <bool> shown: root.phase != "idle" && root.label != "";
+
+    visible: root.shown;
+    height: 20px;
+    width: root.shown ? label-txt.preferred-width + 14px : 0px;
+    border-radius: ArkeTheme.r-pill;
+    border-width: 1px;
+    border-color:
+        root.phase == "calibrating"  ? ArkeTheme.accent.transparentize(0.55) :
+        root.phase == "thermalLimit" ? ArkeTheme.signal-attention.transparentize(0.50) :
+                                       ArkeTheme.line-strong;
+    background: transparent;
+    opacity: root.shown ? 1.0 : 0.0;
+
+    animate opacity { duration: ArkeTheme.dur-page; easing: cubic-bezier(0.2, 0, 0, 1); }
+    animate border-color { duration: ArkeTheme.dur-page; easing: cubic-bezier(0.2, 0, 0, 1); }
+
+    label-txt := Text {
+        text: root.label;
+        font-family: ArkeTheme.font-text;
+        font-size: 11.5px;
+        font-weight: 500;
+        color:
+            root.phase == "calibrating"  ? ArkeTheme.accent :
+            root.phase == "thermalLimit" ? ArkeTheme.signal-attention :
+            (root.phase == "upshifting" || root.phase == "downshifting") ? ArkeTheme.ink :
+                                           ArkeTheme.sub;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+
+        animate color { duration: ArkeTheme.dur-page; easing: cubic-bezier(0.2, 0, 0, 1); }
+    }
+}
+
+// =========================================================================
+// Hairline Action Buttons (Outline & Quiet) + IconButton
+// =========================================================================
+export component ArkeButton inherits Rectangle {
+    in property <string> text: "";
+    in property <bool> quiet: false;
+    in property <bool> active: false;
+    in property <bool> enabled: true;
+    in property <bool> show-go-icon: false;
+    callback clicked();
+
+    height: root.quiet ? 28px : 30px;
+    min-width: label.preferred-width + (root.quiet ? 16px : 24px) + (root.show-go-icon ? 20px : 0px);
+    border-radius: ArkeTheme.r-control;
+    border-width: root.quiet ? 0px : 1px;
+    border-color: root.active ? ArkeTheme.accent : ArkeTheme.line-strong;
+    background:
+        !root.enabled ? (root.quiet ? transparent : ArkeTheme.control) :
+        ta.pressed    ? ArkeTheme.wash-strong :
+        ta.has-hover  ? (root.quiet ? ArkeTheme.wash : ArkeTheme.wash-strong) :
+                        (root.quiet ? transparent : ArkeTheme.control);
+
+    animate background { duration: ArkeTheme.dur-fast; easing: cubic-bezier(0.2, 0, 0, 1); }
+
+    HorizontalLayout {
+        padding-left: root.quiet ? 8px : 12px;
+        padding-right: root.quiet ? 8px : 12px;
+        spacing: 6px;
+        alignment: center;
+
+        label := Text {
+            text: root.text;
+            font-family: ArkeTheme.font-text;
+            font-size: 13px;
+            color:
+                !root.enabled ? ArkeTheme.ink-disabled :
+                root.quiet    ? (ta.has-hover ? ArkeTheme.ink : ArkeTheme.sub) :
+                                ArkeTheme.ink;
+            vertical-alignment: center;
+        }
+
+        if root.show-go-icon: IconGo {
+            y: (parent.height - self.height) / 2;
+            stroke-color: !root.enabled ? ArkeTheme.ink-disabled : ArkeTheme.ink;
+        }
+    }
+
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component IconButton inherits Rectangle {
+    in property <bool> enabled: true;
+    callback clicked();
+
+    width: 30px;
+    height: 30px;
+    border-radius: ArkeTheme.r-control;
+    background:
+        !root.enabled ? transparent :
+        ta.pressed    ? ArkeTheme.wash-strong :
+        ta.has-hover  ? ArkeTheme.wash :
+                        transparent;
+
+    animate background { duration: ArkeTheme.dur-fast; easing: cubic-bezier(0.2, 0, 0, 1); }
+
+    @children
+
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+}
+
+// =========================================================================
+// SegmentedControl — Hairline track + raised active pill (2, 3, or 4 options)
+// =========================================================================
+export component SegmentedControl inherits Rectangle {
+    in property <[string]> options: [];
+    in property <[string]> values: [];
+    in property <string> current-value: "";
+    in property <bool> pill: false;
+    in property <bool> overlay-track: false;
+    in property <bool> compact: false;
+    in property <bool> fill: false;
+    callback selected(string);
+
+    height: root.pill ? 30px : (root.compact ? 30px : 32px);
+    border-radius: root.pill ? ArkeTheme.r-pill : ArkeTheme.r-track;
+    background: root.overlay-track ? ArkeTheme.track-overlay : ArkeTheme.track;
+    border-width: 1px;
+    border-color: ArkeTheme.line;
+
+    HorizontalLayout {
+        padding: 3px;
+        spacing: 2px;
+
+        for opt[idx] in root.options: seg-btn := Rectangle {
+            property <string> val: idx < root.values.length ? root.values[idx] : opt;
+            property <bool> active: self.val == root.current-value;
+
+            horizontal-stretch: root.fill ? 1 : 0;
+            min-width: root.fill ? 0px : seg-lbl.preferred-width + (root.pill ? 24px : (root.compact ? 12px : 22px));
+            border-radius: root.pill ? ArkeTheme.r-pill : ArkeTheme.r-control;
+            background:
+                self.active  ? ArkeTheme.raised :
+                btn-ta.pressed ? ArkeTheme.wash-strong :
+                btn-ta.has-hover ? ArkeTheme.wash :
+                                   transparent;
+            border-width: self.active ? 1px : 0px;
+            border-color: self.active ? ArkeTheme.thumb-border : transparent;
+
+            animate background { duration: ArkeTheme.dur-fast; easing: cubic-bezier(0.2, 0, 0, 1); }
+
+            seg-lbl := Text {
+                text: opt;
+                font-family: ArkeTheme.font-text;
+                font-size: root.compact ? 12px : 13px;
+                font-weight: seg-btn.active ? 600 : 400;
+                color: seg-btn.active ? ArkeTheme.ink : (btn-ta.has-hover ? ArkeTheme.ink : ArkeTheme.sub);
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                overflow: elide;
+
+                animate color { duration: ArkeTheme.dur-fast; easing: cubic-bezier(0.2, 0, 0, 1); }
+            }
+
+            btn-ta := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.selected(seg-btn.val); }
+            }
+        }
+    }
+}
+
+export component ModeToggle inherits SegmentedControl {
+    in property <string> control-mode: "auto";
+    in property <bool> on-overlay: false;
+    callback mode-changed(string);
+
+    options: ["Auto", "Manual"];
+    values: ["auto", "manual"];
+    current-value: root.control-mode == "manual" ? "manual" : "auto";
+    pill: true;
+    overlay-track: root.on-overlay;
+    selected(val) => { root.mode-changed(val); }
+}
+
+// =========================================================================
+// RungRail — 6 buttons (R0..R5) with sliding spring thumb + ceiling tick
+// =========================================================================
+export component RungRail inherits Rectangle {
+    in property <[RungItemData]> rungs: [];
+    in property <int> active-rung: 0;
+    in property <int> proposed-rung: 0;
+    // -1 when no thermal ceiling
+    in property <int> ceiling-rung: -1;
+    in property <bool> is-dry-run: true;
+    in property <bool> compact: false;
+    in property <bool> overlay-track: false;
+
+    callback rung-selected(int);
+    callback rung-hovered(int);
+
+    property <int> clamped-active: Math.max(0, Math.min(5, root.active-rung));
+    property <int> clamped-proposed: Math.max(0, Math.min(5, root.proposed-rung));
+    property <int> thumb-idx: root.is-dry-run
+        ? root.clamped-proposed
+        : (root.ceiling-rung >= 0 ? Math.min(root.clamped-active, root.ceiling-rung) : root.clamped-active);
+    property <int> first-clamped-idx: (root.ceiling-rung >= 0 && root.ceiling-rung < 5) ? (root.ceiling-rung + 1) : -1;
+    property <int> hovered-idx: -1;
+
+    property <length> inner-w: Math.max(0px, root.width - 6px);
+    property <length> slot-w: Math.max(0px, (root.inner-w - 10px) / 6);
+
+    height: root.compact ? 38px : 46px;
+    border-radius: ArkeTheme.r-track;
+    background: root.overlay-track ? ArkeTheme.track-overlay : ArkeTheme.track;
+    border-width: 1px;
+    border-color: ArkeTheme.line;
+
+    // Persistent sliding thumb (animates in both Live and Dry Run!)
+    Rectangle {
+        x: 3px + root.thumb-idx * (root.slot-w + 2px);
+        y: 3px;
+        width: root.slot-w;
+        height: parent.height - 6px;
+        border-radius: ArkeTheme.r-control;
+        background: root.is-dry-run ? transparent : ArkeTheme.raised;
+        border-width: root.is-dry-run ? 1.5px : 1px;
+        border-color: root.is-dry-run ? ArkeTheme.accent : ArkeTheme.thumb-border;
+
+        animate x { duration: ArkeTheme.dur-thumb; easing: cubic-bezier(0.28, 0.84, 0.12, 1); }
+        animate background { duration: ArkeTheme.dur-fast; easing: cubic-bezier(0.2, 0, 0, 1); }
+        animate border-color { duration: ArkeTheme.dur-fast; easing: cubic-bezier(0.2, 0, 0, 1); }
+
+        // Bottom 16×2 accent underline
+        Rectangle {
+            width: 16px;
+            height: 2px;
+            border-radius: 2px;
+            x: (parent.width - self.width) / 2;
+            y: parent.height - 5px;
+            background: ArkeTheme.accent;
+        }
+    }
+
+    HorizontalLayout {
+        padding: 3px;
+        spacing: 2px;
+
+        for item[i] in root.rungs: r-btn := Rectangle {
+            property <bool> clamped-out: root.ceiling-rung >= 0 && item.index > root.ceiling-rung;
+            property <bool> is-disabled: self.clamped-out || !item.available;
+            property <bool> is-selected: root.is-dry-run ? (item.index == root.clamped-proposed) : (item.index == root.clamped-active);
+            property <bool> is-sim-dot: root.is-dry-run && item.index == root.clamped-proposed;
+            property <bool> is-ceiling-tick: item.index == root.first-clamped-idx;
+
+            horizontal-stretch: 1;
+            border-radius: ArkeTheme.r-control;
+            background: (!self.is-disabled && r-ta.has-hover) ? ArkeTheme.wash : transparent;
+
+            animate background { duration: ArkeTheme.dur-fast; easing: cubic-bezier(0.2, 0, 0, 1); }
+
+            // Single fine vertical ceiling tick on first thermally clamped rung
+            if self.is-ceiling-tick: Rectangle {
+                x: -1px;
+                y: (parent.height - 15px) / 2;
+                width: 1px;
+                height: 15px;
+                background: ArkeTheme.sub;
+            }
+
+            HorizontalLayout {
+                alignment: center;
+                spacing: 4px;
+
+                Text {
+                    text: item.code;
+                    font-family: ArkeTheme.font-text;
+                    font-size: root.compact ? 12.5px : 15px;
+                    font-weight: r-btn.is-selected ? 600 : 400;
+                    color: r-btn.is-disabled ? ArkeTheme.ink-disabled : ArkeTheme.ink;
+                    vertical-alignment: center;
+                }
+
+                // Small hollow simulation circle beside proposed rung in Dry Run
+                if r-btn.is-sim-dot: Rectangle {
+                    y: (parent.height - 5px) / 2;
+                    width: 5px;
+                    height: 5px;
+                    border-radius: 3px;
+                    border-width: 1px;
+                    border-color: ArkeTheme.accent;
+                    background: transparent;
+                }
+            }
+
+            r-ta := TouchArea {
+                enabled: !r-btn.is-disabled;
+                mouse-cursor: r-btn.is-disabled ? default : pointer;
+                clicked => {
+                    root.rung-selected(item.index);
+                }
+                changed has-hover => {
+                    if self.has-hover {
+                        root.hovered-idx = item.index;
+                        root.rung-hovered(item.index);
+                    } else if root.hovered-idx == item.index {
+                        root.hovered-idx = -1;
+                        root.rung-hovered(-1);
+                    }
+                }
+            }
+        }
+    }
+}
+
+// =========================================================================
+// ArkeSwitch — 38×21 pill toggle with sliding 12px thumb
+// =========================================================================
+export component ArkeSwitch inherits Rectangle {
+    in property <bool> checked: false;
+    in property <bool> enabled: true;
+    callback toggled(bool);
+
+    width: 38px;
+    height: 21px;
+    border-radius: ArkeTheme.r-pill;
+    border-width: root.checked ? 0px : 1px;
+    border-color: ArkeTheme.sub;
+    opacity: root.enabled ? 1.0 : 0.52;
+    background:
+        root.checked ? (ta.has-hover && root.enabled ? ArkeTheme.accent.brighter(0.06) : ArkeTheme.accent) :
+                       (ta.has-hover && root.enabled ? ArkeTheme.wash : transparent);
+
+    animate background { duration: ArkeTheme.dur-fast; easing: cubic-bezier(0.2, 0, 0, 1); }
+
+    Rectangle {
+        x: root.checked ? 22px : 4px;
+        y: (parent.height - 12px) / 2;
+        width: 12px;
+        height: 12px;
+        border-radius: 6px;
+        background: root.checked ? ArkeTheme.on-accent : ArkeTheme.sub;
+
+        animate x { duration: ArkeTheme.dur-fast; easing: cubic-bezier(0.2, 0, 0, 1); }
+        animate background { duration: ArkeTheme.dur-fast; easing: cubic-bezier(0.2, 0, 0, 1); }
+    }
+
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.toggled(!root.checked); }
+    }
+}
+
+// =========================================================================
+// ArkeSelect — Clean native-styled dropdown selector using PopupWindow
+// =========================================================================
+export component ArkeSelect inherits Rectangle {
+    in property <[string]> labels: [];
+    in property <[string]> values: [];
+    in property <string> current-value: "";
+    in property <string> display-text: "";
+    in property <bool> open-above: false;
+    callback selected(string);
+
+    height: 32px;
+    min-width: 132px;
+    border-radius: ArkeTheme.r-control;
+    border-width: 1px;
+    border-color: ArkeTheme.line;
+    background: ta.has-hover ? ArkeTheme.wash : ArkeTheme.control;
+
+    animate background { duration: ArkeTheme.dur-fast; easing: cubic-bezier(0.2, 0, 0, 1); }
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 8px;
+
+        Text {
+            horizontal-stretch: 1;
+            text: root.display-text;
+            font-family: ArkeTheme.font-text;
+            font-size: 13px;
+            color: ArkeTheme.ink;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+
+        // Small chevron
+        Path {
+            y: (parent.height - 6px) / 2;
+            width: 9px;
+            height: 6px;
+            viewbox-x: 0;
+            viewbox-y: 0;
+            viewbox-width: 9;
+            viewbox-height: 6;
+            commands: "M1 1L4.5 4.5L8 1";
+            stroke: ArkeTheme.sub;
+            stroke-width: 1.4px;
+            fill: transparent;
+            stroke-line-cap: round;
+            stroke-line-join: round;
+        }
+    }
+
+    popup := PopupWindow {
+        x: 0px;
+        y: root.open-above ? -(root.labels.length * 32px + 12px) : (root.height + 4px);
+        width: Math.max(root.width, 156px);
+
+        Rectangle {
+            border-radius: ArkeTheme.r-control;
+            border-width: 1px;
+            border-color: ArkeTheme.line-strong;
+            background: ArkeTheme.paper;
+
+            VerticalLayout {
+                padding: 4px;
+                spacing: 2px;
+
+                for opt[idx] in root.labels: item-rect := Rectangle {
+                    property <string> val: idx < root.values.length ? root.values[idx] : opt;
+                    property <bool> is-cur: self.val == root.current-value;
+
+                    height: 30px;
+                    border-radius: ArkeTheme.r-control;
+                    background:
+                        opt-ta.has-hover ? ArkeTheme.wash-strong :
+                        self.is-cur      ? ArkeTheme.wash :
+                                           transparent;
+
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 10px;
+
+                        Text {
+                            text: opt;
+                            font-family: ArkeTheme.font-text;
+                            font-size: 13px;
+                            font-weight: item-rect.is-cur ? 600 : 400;
+                            color: ArkeTheme.ink;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    opt-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.selected(item-rect.val);
+                            popup.close();
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { popup.show(); }
+    }
+}
+
+// =========================================================================
+// MetricsBar — Hairline 3-column live readings (full & compact variants)
+// =========================================================================
+export component MetricsBar inherits Rectangle {
+    in property <bool> compact: false;
+    in property <string> temp-value: "—";
+    in property <string> temp-unit: "";
+    in property <string> power-value: "—";
+    in property <string> power-unit: "";
+    in property <string> third-label: "GPU load";
+    in property <string> third-value: "—";
+    in property <string> third-unit: "";
+    in property <string> third-sub: "";
+    in property <bool> third-warn: false;
+
+    background: transparent;
+
+    VerticalLayout {
+        spacing: 0px;
+
+        Rectangle { height: 1px; background: ArkeTheme.line; }
+
+        HorizontalLayout {
+            padding-top: root.compact ? 10px : 14px;
+            padding-bottom: root.compact ? 10px : 14px;
+            spacing: 0px;
+
+            // Temp
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 2px;
+
+                Text {
+                    text: "Temp";
+                    font-family: ArkeTheme.font-text;
+                    font-size: root.compact ? 12px : 13px;
+                    color: ArkeTheme.sub;
+                }
+                HorizontalLayout {
+                    spacing: 3px;
+                    alignment: start;
+
+                    Text {
+                        text: root.temp-value;
+                        font-family: ArkeTheme.font-display;
+                        font-size: root.compact ? 19px : 27px;
+                        font-weight: 500;
+                        letter-spacing: root.compact ? -0.35px : -0.6px;
+                        color: ArkeTheme.ink;
+                    }
+                    if root.temp-unit != "": Text {
+                        text: root.temp-unit;
+                        font-family: ArkeTheme.font-text;
+                        font-size: root.compact ? 12px : 14px;
+                        color: ArkeTheme.sub;
+                        vertical-alignment: bottom;
+                    }
+                }
+            }
+
+            // Divider 1
+            Rectangle {
+                width: 1px;
+                background: ArkeTheme.line;
+            }
+
+            // Power
+            VerticalLayout {
+                horizontal-stretch: 1;
+                padding-left: root.compact ? 10px : 18px;
+                spacing: 2px;
+
+                Text {
+                    text: "Power";
+                    font-family: ArkeTheme.font-text;
+                    font-size: root.compact ? 12px : 13px;
+                    color: ArkeTheme.sub;
+                }
+                HorizontalLayout {
+                    spacing: 3px;
+                    alignment: start;
+
+                    Text {
+                        text: root.power-value;
+                        font-family: ArkeTheme.font-display;
+                        font-size: root.compact ? 19px : 27px;
+                        font-weight: 500;
+                        letter-spacing: root.compact ? -0.35px : -0.6px;
+                        color: ArkeTheme.ink;
+                    }
+                    if root.power-unit != "": Text {
+                        text: root.power-unit;
+                        font-family: ArkeTheme.font-text;
+                        font-size: root.compact ? 12px : 14px;
+                        color: ArkeTheme.sub;
+                        vertical-alignment: bottom;
+                    }
+                }
+            }
+
+            // Divider 2
+            Rectangle {
+                width: 1px;
+                background: ArkeTheme.line;
+            }
+
+            // Third metric (FPS or GPU load)
+            VerticalLayout {
+                horizontal-stretch: 1;
+                padding-left: root.compact ? 10px : 18px;
+                spacing: 2px;
+
+                Text {
+                    text: root.third-label;
+                    font-family: ArkeTheme.font-text;
+                    font-size: root.compact ? 12px : 13px;
+                    color: ArkeTheme.sub;
+                }
+                HorizontalLayout {
+                    spacing: 3px;
+                    alignment: start;
+
+                    Text {
+                        text: root.third-value;
+                        font-family: ArkeTheme.font-display;
+                        font-size: root.compact ? 19px : 27px;
+                        font-weight: 500;
+                        letter-spacing: root.compact ? -0.35px : -0.6px;
+                        color: ArkeTheme.ink;
+                    }
+                    if root.third-unit != "": Text {
+                        text: root.third-unit;
+                        font-family: ArkeTheme.font-text;
+                        font-size: root.compact ? 12px : 14px;
+                        color: ArkeTheme.sub;
+                        vertical-alignment: bottom;
+                    }
+                }
+                if root.third-sub != "": Text {
+                    text: root.third-sub;
+                    font-family: ArkeTheme.font-text;
+                    font-size: 12px;
+                    color: root.third-warn ? ArkeTheme.signal-attention : ArkeTheme.ink-tertiary;
+                }
+            }
+        }
+
+        Rectangle { height: 1px; background: ArkeTheme.line; }
+    }
+}
+
+// =========================================================================
+// NoticeLine & DryRunLine
+// =========================================================================
+export component NoticeLine inherits Rectangle {
+    in property <string> text: "";
+    in property <bool> warn: false;
+
+    visible: root.text != "";
+    height: root.text != "" ? (txt.preferred-height + 16px) : 0px;
+    background: transparent;
+
+    VerticalLayout {
+        padding-top: 8px;
+        padding-bottom: 8px;
+
+        txt := Text {
+            text: root.text;
+            font-family: ArkeTheme.font-text;
+            font-size: 13px;
+            color: root.warn ? ArkeTheme.signal-attention : ArkeTheme.ink;
+            wrap: word-wrap;
+        }
+    }
+
+    Rectangle {
+        y: parent.height - 1px;
+        height: 1px;
+        background: ArkeTheme.line;
+    }
+}
+
+export component DryRunLine inherits HorizontalLayout {
+    in property <bool> active: false;
+    in property <string> text: "";
+
+    visible: root.active && root.text != "";
+    height: (root.active && root.text != "") ? 20px : 0px;
+    spacing: 6px;
+    alignment: start;
+
+    Rectangle {
+        y: (parent.height - 5px) / 2;
+        width: 5px;
+        height: 5px;
+        border-radius: 3px;
+        border-width: 1px;
+        border-color: ArkeTheme.sub;
+        background: transparent;
+    }
+
+    Text {
+        text: root.text;
+        font-family: ArkeTheme.font-text;
+        font-size: 12px;
+        color: ArkeTheme.sub;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+}
+
+// =========================================================================
+// ThemeTile & AccentSwatch
+// =========================================================================
+export component ThemeTile inherits Rectangle {
+    in property <string> label: "";
+    in property <string> value: "";
+    in property <bool> selected: false;
+    in property <brush> sample: #302f30;
+    callback clicked(string);
+
+    width: 72px;
+    height: 60px;
+    border-radius: ArkeTheme.r-control;
+    background: ta.has-hover ? ArkeTheme.wash : transparent;
+
+    VerticalLayout {
+        padding: 3px;
+        spacing: 4px;
+        alignment: center;
+
+        Rectangle {
+            width: 62px;
+            height: 34px;
+            x: (parent.width - self.width) / 2;
+            border-radius: 3px;
+            background: root.sample;
+            border-width: root.selected ? 1.5px : 1px;
+            border-color: root.selected ? ArkeTheme.ink : rgba(136, 136, 136, 0.34);
+
+            // Mini wireframe preview bars matching fluent.css tile-swatch
+            Rectangle { x: 5px; y: 7px; width: 13px; height: 2px; background: #948b83; }
+            Rectangle { x: 5px; y: 12px; width: 13px; height: 2px; background: #948b83; }
+            Rectangle { x: 5px; y: 17px; width: 13px; height: 2px; background: #948b83; }
+            Rectangle { x: 32px; y: 7px; width: 13px; height: 2px; background: #948b83; }
+            Rectangle { x: 32px; y: 12px; width: 13px; height: 2px; background: #948b83; }
+            Rectangle { x: 40px; y: 22px; width: 13px; height: 2px; background: ArkeTheme.accent; }
+        }
+
+        Text {
+            text: root.label;
+            font-family: ArkeTheme.font-text;
+            font-size: 12px;
+            font-weight: root.selected ? 500 : 400;
+            color: root.selected ? ArkeTheme.ink : ArkeTheme.sub;
+            horizontal-alignment: center;
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(root.value); }
+    }
+}
+
+export component AccentSwatch inherits Rectangle {
+    in property <string> value: "";
+    in property <color> swatch-color: ArkeTheme.accent;
+    in property <bool> selected: false;
+    callback clicked(string);
+
+    width: 28px;
+    height: 28px;
+    border-radius: 14px;
+    background: transparent;
+    border-width: root.selected ? 1.5px : 0px;
+    border-color: root.selected ? ArkeTheme.ink : transparent;
+
+    Rectangle {
+        x: 3px;
+        y: 3px;
+        width: 22px;
+        height: 22px;
+        border-radius: 11px;
+        background: root.swatch-color;
+        border-width: 1px;
+        border-color: ArkeTheme.line;
+    }
+
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(root.value); }
+    }
+}
+
+// =========================================================================
+// HotkeyRecorder — Native Slint FocusScope keyboard chord capture
+// =========================================================================
+export component HotkeyRecorder inherits Rectangle {
+    in property <bool> enabled: false;
+    in property <bool> recording: false;
+    in property <string> field-text: "Off";
+    in property <bool> field-empty: true;
+    in property <string> status-text: "";
+    in property <bool> status-error: false;
+    in property <bool> can-clear: false;
+
+    callback toggle-enabled(bool);
+    callback start-recording();
+    callback cancel-recording();
+    callback clear-hotkey();
+    callback focus-lost();
+    // (text, ctrl, shift, alt, meta, repeat) -> EventResult
+    callback key-down(string, bool, bool, bool, bool, bool) -> bool;
+    callback key-up(string, bool, bool, bool, bool, bool) -> bool;
+
+    background: transparent;
+
+    VerticalLayout {
+        padding-top: 8px;
+        padding-bottom: 12px;
+        spacing: 10px;
+
+        HorizontalLayout {
+            spacing: 12px;
+
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 2px;
+
+                Text {
+                    text: "Show in game";
+                    font-family: ArkeTheme.font-text;
+                    font-size: 14px;
+                    color: ArkeTheme.ink;
+                }
+                Text {
+                    text: "Brief read-only view in supported borderless games. Exclusive fullscreen may need a second display.";
+                    font-family: ArkeTheme.font-text;
+                    font-size: 13px;
+                    color: ArkeTheme.sub;
+                    wrap: word-wrap;
+                }
+            }
+
+            ArkeSwitch {
+                y: 2px;
+                checked: root.enabled;
+                toggled(v) => { root.toggle-enabled(v); }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: start;
+
+            scope := FocusScope {
+                horizontal-stretch: 1;
+                min-width: 140px;
+                max-width: 240px;
+                height: 32px;
+
+                key-pressed(ev) => {
+                    if root.recording {
+                        if root.key-down(
+                            ev.text,
+                            ev.modifiers.control,
+                            ev.modifiers.shift,
+                            ev.modifiers.alt,
+                            ev.modifiers.meta,
+                            ev.repeat
+                        ) {
+                            return accept;
+                        }
+                    }
+                    return reject;
+                }
+
+                key-released(ev) => {
+                    if root.recording {
+                        if root.key-up(
+                            ev.text,
+                            ev.modifiers.control,
+                            ev.modifiers.shift,
+                            ev.modifiers.alt,
+                            ev.modifiers.meta,
+                            ev.repeat
+                        ) {
+                            return accept;
+                        }
+                    }
+                    return reject;
+                }
+
+                changed has-focus => {
+                    if !self.has-focus && root.recording {
+                        root.focus-lost();
+                    }
+                }
+
+                Rectangle {
+                    width: 100%;
+                    height: 100%;
+                    border-radius: ArkeTheme.r-control;
+                    border-width: 1px;
+                    border-color: root.recording ? ArkeTheme.accent : ArkeTheme.line-strong;
+                    background: root.recording ? ArkeTheme.wash : ArkeTheme.track;
+
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 12px;
+
+                        Text {
+                            text: root.field-text;
+                            font-family: (root.recording || root.field-empty) ? ArkeTheme.font-text : ArkeTheme.font-mono;
+                            font-size: root.recording ? 13px : 12.5px;
+                            color: (!root.recording && root.field-empty) ? ArkeTheme.sub : ArkeTheme.ink;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                    }
+
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            if !root.recording {
+                                root.start-recording();
+                            }
+                            scope.focus();
+                        }
+                    }
+                }
+            }
+
+            ArkeButton {
+                text: root.recording ? "Cancel" : "Record";
+                active: root.recording;
+                clicked => {
+                    if root.recording {
+                        root.cancel-recording();
+                    } else {
+                        root.start-recording();
+                        scope.focus();
+                    }
+                }
+            }
+
+            ArkeButton {
+                text: "Clear";
+                quiet: true;
+                enabled: root.can-clear;
+                clicked => { root.clear-hotkey(); }
+            }
+        }
+
+        if root.status-text != "": Text {
+            text: root.status-text;
+            font-family: ArkeTheme.font-text;
+            font-size: 12px;
+            color: root.status-error ? ArkeTheme.signal-attention : ArkeTheme.sub;
+            wrap: word-wrap;
+        }
+    }
+
+    Rectangle {
+        y: parent.height - 1px;
+        height: 1px;
+        background: ArkeTheme.line;
+    }
+}

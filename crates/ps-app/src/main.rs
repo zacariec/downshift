@@ -1,13 +1,14 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod assets;
 mod diagnostics;
 mod hotkey;
 mod ipc;
 mod island;
 mod runtime;
+mod slint_bridge;
 mod tray;
 mod updater;
+mod win32_host;
 mod window;
 
 use ps_hw::security::{self, SingleInstanceGuard};

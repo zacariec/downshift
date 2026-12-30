@@ -54,7 +54,7 @@ try {
             if ($proc.ExitCode -ne 0) {
                 throw "Read-only GUI smoke test failed with exit code $($proc.ExitCode)."
             }
-            Write-Output 'PASS native Win32 tray, WebView2 popover + dashboard surfaces, live GPU & I/O audit, clean shutdown (read-only)'
+            Write-Output 'PASS native Win32 tray, native Slint tray + dashboard surfaces, live GPU & I/O audit, clean shutdown (read-only)'
         } finally {
             $proc.Dispose()
         }

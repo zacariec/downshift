@@ -1,4 +1,4 @@
-//! V3.2 IPC contract matching `docs/V3-BUILD-PLAN.md §2` and `v2/ui/app.js` verbatim.
+//! V3.4 UI contract matching `docs/V3-BUILD-PLAN.md §2` and `slint_bridge.rs`.
 //! All JSON keys use `camelCase`.
 
 use ps_core::{
@@ -257,6 +257,9 @@ pub enum V3UiCommand {
     },
     DismissPopover,
     DragWindow,
+    ResizeWindow {
+        direction: String,
+    },
     WindowAction {
         action: String,
     },
@@ -302,6 +305,7 @@ mod tests {
             r#"{"type":"openDashboard","page":null}"#,
             r#"{"type":"dismissPopover"}"#,
             r#"{"type":"dragWindow"}"#,
+            r#"{"type":"resizeWindow","direction":"se"}"#,
             r#"{"type":"windowAction","action":"close"}"#,
             r#"{"type":"refresh"}"#,
         ];
@@ -391,7 +395,7 @@ mod tests {
                 wireless_receiver: "None selected".into(),
             },
             about: UiAbout {
-                version: "3.3.0".into(),
+                version: "3.4.0".into(),
                 build_sha: "local".into(),
                 repo: "zacariec/downshift".into(),
                 repo_url: "https://github.com/zacariec/downshift".into(),
@@ -421,7 +425,7 @@ mod tests {
         assert_eq!(v["settings"]["thermalPreset"], "balanced76");
         assert_eq!(v["settings"]["aiMode"], "efficiency");
         assert_eq!(v["capabilities"]["sameScreenPreviewStatus"], "Borderless only (verified paths)");
-        assert_eq!(v["about"]["version"], "3.3.0");
+        assert_eq!(v["about"]["version"], "3.4.0");
         assert_eq!(v["rung"]["phase"], "calibrating");
         assert_eq!(v["rung"]["phaseLabel"], "Calibrating");
         assert_eq!(v["rung"]["targetFps"], 313.5);

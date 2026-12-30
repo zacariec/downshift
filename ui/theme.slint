@@ -1,0 +1,107 @@
+// Downshift v3.4 — Arke Design Tokens
+// Ported 1:1 from tokens.css (Dark | Light, Acrylic | Mica | Solid, 5 accents, 4 LED signals)
+
+export global ArkeTheme {
+    in property <bool> dark: true;
+    // "acrylic" | "mica" | "solid"
+    in property <string> glass: "acrylic";
+    // "winBlue" | "arkeCopper" | "graphite" | "slateIndigo" | "deepPine"
+    in property <string> accent-key: "arkeCopper";
+    in property <bool> reduced-motion: false;
+    in property <bool> reduced-transparency: false;
+
+    // Typography
+    out property <string> font-display: "Segoe UI Variable Display";
+    out property <string> font-text: "Segoe UI Variable Text";
+    out property <string> font-mono: "Cascadia Mono";
+
+    // Radii (Arke concentric: 12 DIP outer, 8 DIP paper, 7 DIP track, 5 DIP control)
+    out property <length> r-control: 5px;
+    out property <length> r-track: 7px;
+    out property <length> r-paper: 8px;
+    out property <length> r-outer: 12px;
+    out property <length> r-pill: 999px;
+
+    // Effective glass mode (respects reduced transparency)
+    property <string> eff-glass: root.reduced-transparency ? "solid" : root.glass;
+
+    // Surface colors
+    out property <color> paper: root.dark ? #222223 : #faf9f7;
+    out property <color> frame-solid: root.dark ? #18181a : #efeff1;
+
+    out property <color> frame:
+        root.eff-glass == "solid" ? (root.dark ? #18181a : #efeff1) :
+        root.eff-glass == "mica"  ? (root.dark ? #222223d1 : #faf9f7d1) :
+                                    (root.dark ? #211f1ece : #f7eee5ce);
+
+    out property <color> overlay:
+        root.eff-glass == "solid" ? (root.dark ? #222223 : #faf9f7) :
+        root.eff-glass == "mica"  ? (root.dark ? #222223e6 : #faf9f7e6) :
+                                    (root.dark ? #222223eb : #fbfaf8ee);
+
+    // Ink colors
+    out property <color> ink: root.dark ? #efeeec : #252322;
+    out property <color> sub: root.dark ? #b5b3b1 : #615d59;
+    out property <color> ink-tertiary: root.dark ? #8c8a88 : #686870;
+    out property <color> ink-disabled: root.dark ? #84817f : #918d88;
+    out property <color> on-accent: root.dark ? #222223 : #faf9f7;
+
+    // Hairline borders & specular highlight
+    out property <color> line: root.dark ? rgba(255, 255, 255, 0.11) : rgba(37, 22, 7, 0.13);
+    out property <color> line-subtle: root.dark ? rgba(255, 255, 255, 0.075) : rgba(0, 0, 0, 0.075);
+    out property <color> line-strong: root.dark ? rgba(255, 255, 255, 0.14) : rgba(0, 0, 0, 0.15);
+    out property <color> stroke-specular: root.dark ? rgba(255, 255, 255, 0.14) : rgba(255, 255, 255, 0.90);
+
+    // Washes & control surfaces
+    out property <color> wash: root.dark ? rgba(255, 255, 255, 0.055) : rgba(34, 22, 6, 0.045);
+    out property <color> wash-strong: root.dark ? rgba(255, 255, 255, 0.095) : rgba(0, 0, 0, 0.072);
+    out property <color> control: root.dark ? #262629 : #ffffff;
+    out property <color> raised: root.dark ? #464546 : #ffffff;
+    out property <color> track: root.dark ? #151517 : #ececef;
+    out property <color> track-overlay: root.dark ? rgba(255, 255, 255, 0.055) : rgba(0, 0, 0, 0.05);
+    out property <color> thumb-border: root.dark ? rgba(255, 255, 255, 0.12) : rgba(0, 0, 0, 0.09);
+    out property <color> thumb-shadow: root.dark ? rgba(0, 0, 0, 0.28) : rgba(0, 0, 0, 0.11);
+
+    // Window caption close hover
+    out property <color> close-hover: #c42b1c;
+
+    // 4 muted hardware LED signals
+    out property <color> signal-idle: root.dark ? #91ac96 : #4c6953;
+    out property <color> signal-active: root.dark ? #a6bfd2 : #45617a;
+    out property <color> signal-compute: root.dark ? #aaa9c9 : #5b5980;
+    out property <color> signal-attention: root.dark ? #d3ac73 : #83551f;
+
+    // 5 muted accents
+    out property <color> accent-winBlue: root.dark ? #91b6d5 : #315e84;
+    out property <color> accent-arkeCopper: root.dark ? #dca17d : #914825;
+    out property <color> accent-graphite: root.dark ? #b7b7b5 : #494b4c;
+    out property <color> accent-slateIndigo: root.dark ? #abaed2 : #505581;
+    out property <color> accent-deepPine: root.dark ? #90b6a7 : #315f50;
+
+    out property <color> accent:
+        root.accent-key == "winBlue"     ? root.accent-winBlue :
+        root.accent-key == "graphite"    ? root.accent-graphite :
+        root.accent-key == "slateIndigo" ? root.accent-slateIndigo :
+        root.accent-key == "deepPine"    ? root.accent-deepPine :
+                                           root.accent-arkeCopper;
+
+    out property <string> accent-label:
+        root.accent-key == "winBlue"     ? "System blue" :
+        root.accent-key == "graphite"    ? "Graphite" :
+        root.accent-key == "slateIndigo" ? "Slate indigo" :
+        root.accent-key == "deepPine"    ? "Deep pine" :
+                                           "Arke copper";
+
+    public pure function signal-color(signal: string) -> color {
+        if signal == "idle" { return root.signal-idle; }
+        if signal == "compute" { return root.signal-compute; }
+        if signal == "attention" { return root.signal-attention; }
+        return root.signal-active;
+    }
+
+    // Motion durations (collapse to 0ms when reduced-motion is active)
+    out property <duration> dur-fast: root.reduced-motion ? 0ms : 120ms;
+    out property <duration> dur-flyout: root.reduced-motion ? 0ms : 170ms;
+    out property <duration> dur-thumb: root.reduced-motion ? 0ms : 220ms;
+    out property <duration> dur-page: root.reduced-motion ? 0ms : 160ms;
+}

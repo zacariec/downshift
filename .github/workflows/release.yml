@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Existing git tag to build and publish (e.g. v3.2.1)'
+        description: 'Existing git tag to build and publish (e.g. v3.4.0)'
         required: true
         type: string
 
@@ -28,10 +28,6 @@ jobs:
 
       - name: Cache Cargo dependencies
         uses: Swatinem/rust-cache@v2
-
-      - name: Check UI JavaScript syntax
-        shell: pwsh
-        run: node --check ui/app.js
 
       - name: Run workspace tests
         shell: pwsh

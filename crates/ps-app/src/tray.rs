@@ -209,9 +209,9 @@ impl TrayIcon {
         tray.update(
             "A6BFD2",
             if diagnostic {
-                "Downshift v3.2 · Read-only smoke test"
+                "Downshift v3.4 · Read-only smoke test"
             } else {
-                "Downshift v3.2 · Observe only"
+                "Downshift v3.4 · Observe only"
             },
         );
         tray
@@ -289,7 +289,7 @@ impl TrayIcon {
         pt
     }
 
-    /// v3.2 tray menu (keyboard-accessible alternative to Island hover).
+    /// v3.4 tray menu (keyboard-accessible alternative to Island hover).
     /// Exposes one-click elevation relaunch when unelevated, and stock restore when elevated.
     pub fn show_context_menu(
         &self,

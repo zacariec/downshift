@@ -17,8 +17,8 @@ semver.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+slint.workspace = true
 uuid.workspace = true
-wry.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows = { workspace = true, features = [
@@ -41,4 +41,5 @@ windows = { workspace = true, features = [
 ] }
 
 [build-dependencies]
+slint-build.workspace = true
 winresource.workspace = true

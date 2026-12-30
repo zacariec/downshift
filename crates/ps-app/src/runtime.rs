@@ -1991,6 +1991,7 @@ impl AppRuntime {
                 | V3UiCommand::OpenDashboard { .. }
                 | V3UiCommand::DismissPopover
                 | V3UiCommand::DragWindow
+                | V3UiCommand::ResizeWindow { .. }
                 | V3UiCommand::WindowAction { .. } => {}
             }
         }
