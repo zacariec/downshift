@@ -351,7 +351,7 @@ export component IconButton inherits Rectangle {
 }
 
 // =========================================================================
-// SegmentedControl — Hairline track + raised active pill (2, 3, or 4 options)
+// SegmentedControl — Hairline track + persistent sliding raised pill thumb
 // =========================================================================
 export component SegmentedControl inherits Rectangle {
     in property <[string]> options: [];
@@ -361,13 +361,45 @@ export component SegmentedControl inherits Rectangle {
     in property <bool> overlay-track: false;
     in property <bool> compact: false;
     in property <bool> fill: false;
+    in property <length> slot-pref-w: 0px;
     callback selected(string);
+
+    property <int> seg-count: Math.max(1, root.options.length);
+    property <int> active-idx:
+        root.options.length > 0 && (0 < root.values.length ? root.values[0] : root.options[0]) == root.current-value ? 0 :
+        root.options.length > 1 && (1 < root.values.length ? root.values[1] : root.options[1]) == root.current-value ? 1 :
+        root.options.length > 2 && (2 < root.values.length ? root.values[2] : root.options[2]) == root.current-value ? 2 :
+        root.options.length > 3 && (3 < root.values.length ? root.values[3] : root.options[3]) == root.current-value ? 3 :
+        root.options.length > 4 && (4 < root.values.length ? root.values[4] : root.options[4]) == root.current-value ? 4 : -1;
+
+    property <length> auto-slot-w: root.slot-pref-w > 0px
+        ? root.slot-pref-w
+        : (root.pill ? 68px : (root.compact ? 62px : 78px));
+    preferred-width: root.fill ? 0px : (root.seg-count * root.auto-slot-w + (root.seg-count - 1) * 2px + 6px);
+
+    property <length> inner-w: Math.max(0px, root.width - 6px);
+    property <length> slot-w: Math.max(0px, (root.inner-w - (root.seg-count - 1) * 2px) / root.seg-count);
 
     height: root.pill ? 30px : (root.compact ? 30px : 32px);
     border-radius: root.pill ? ArkeTheme.r-pill : ArkeTheme.r-track;
     background: root.overlay-track ? ArkeTheme.track-overlay : ArkeTheme.track;
     border-width: 1px;
     border-color: ArkeTheme.line;
+
+    // Persistent sliding pill thumb (matches RungRail easing)
+    Rectangle {
+        visible: root.active-idx >= 0;
+        x: 3px + Math.max(0, root.active-idx) * (root.slot-w + 2px);
+        y: 3px;
+        width: root.slot-w;
+        height: parent.height - 6px;
+        border-radius: root.pill ? ArkeTheme.r-pill : ArkeTheme.r-control;
+        background: ArkeTheme.raised;
+        border-width: 1px;
+        border-color: ArkeTheme.thumb-border;
+
+        animate x { duration: ArkeTheme.dur-thumb; easing: cubic-bezier(0.28, 0.84, 0.12, 1); }
+    }
 
     HorizontalLayout {
         padding: 3px;
@@ -377,16 +409,14 @@ export component SegmentedControl inherits Rectangle {
             property <string> val: idx < root.values.length ? root.values[idx] : opt;
             property <bool> active: self.val == root.current-value;
 
-            horizontal-stretch: root.fill ? 1 : 0;
-            min-width: root.fill ? 0px : seg-lbl.preferred-width + (root.pill ? 24px : (root.compact ? 12px : 22px));
+            horizontal-stretch: 1;
+            min-width: 0px;
             border-radius: root.pill ? ArkeTheme.r-pill : ArkeTheme.r-control;
             background:
-                self.active  ? ArkeTheme.raised :
-                btn-ta.pressed ? ArkeTheme.wash-strong :
+                self.active      ? transparent :
+                btn-ta.pressed   ? ArkeTheme.wash-strong :
                 btn-ta.has-hover ? ArkeTheme.wash :
                                    transparent;
-            border-width: self.active ? 1px : 0px;
-            border-color: self.active ? ArkeTheme.thumb-border : transparent;
 
             animate background { duration: ArkeTheme.dur-fast; easing: cubic-bezier(0.2, 0, 0, 1); }
 

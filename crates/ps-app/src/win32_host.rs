@@ -1,4 +1,4 @@
-//! Dedicated Win32 shell thread for Downshift v3.4.
+//! Dedicated Win32 shell thread for Downshift v3.5.
 //!
 //! Owns the hidden tray host HWND, `TrayIcon`, `HotkeyManager<Win32HotkeyRegistrar>`,
 //! `WTSRegisterSessionNotification`, Desktop Dot HWND, and Preview Pill HWND (`island.rs`)
@@ -6,10 +6,14 @@
 //!
 //! Guarantees:
 //! - Strictly zero-blocking `WM_HOTKEY` and desktop dot hover dwell (never waits on Slint or GPU).
+//! - Smooth 180 ms ease-out cubic hover morph (~60 fps timer strictly killed at rest).
 //! - Clean thread shutdown via `PostMessageW(WM_SHELL_QUIT)` + `JoinHandle::join()`.
 
 use crate::hotkey::{HotkeyManager, Win32HotkeyRegistrar};
-use crate::island::{self, CachedBitmap, PreviewTarget, WorkArea, DWELL_MS, PREVIEW_AUTO_HIDE_MS};
+use crate::island::{
+    self, CachedBitmap, PreviewTarget, ToastKind, ToastPayload, WorkArea, DWELL_MS,
+    ISLAND_ANIM_FRAME_MS, PREVIEW_AUTO_HIDE_MS,
+};
 use crate::runtime::AppRuntime;
 use crate::tray::{
     TrayIcon, MENU_DASHBOARD, MENU_ELEVATE, MENU_EXIT, MENU_REFRESH, MENU_RESTORE_STOCK,
@@ -17,11 +21,13 @@ use crate::tray::{
 };
 use ps_core::{IslandBehavior, IslandPlacement, IslandSummary};
 use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
+use std::time::Instant;
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
@@ -41,18 +47,19 @@ use windows::Win32::UI::WindowsAndMessaging::{
     KillTimer, PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SetTimer,
     SystemParametersInfoW, TranslateMessage, MSG, SPI_GETCLIENTAREAANIMATION,
     SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_HOTKEY,
-    WM_LBUTTONUP,
-    WM_MOUSEMOVE, WM_SETTINGCHANGE, WM_TIMER, WM_WTSSESSION_CHANGE, WNDCLASSW, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_POPUP,
+    WM_LBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER, WM_WTSSESSION_CHANGE,
+    WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 const WM_SHELL_SYNC: u32 = 0x8000 + 360;
 const WM_SHELL_CMD: u32 = 0x8000 + 361;
 const WM_SHELL_HIDE_PREVIEW: u32 = 0x8000 + 362;
 const WM_SHELL_QUIT: u32 = 0x8000 + 363;
+const WM_SHELL_TOAST: u32 = 0x8000 + 364;
 
 const TIMER_PREVIEW_EXPIRE: usize = 702;
 const TIMER_DOT_DWELL: usize = 703;
+const TIMER_DOT_ANIM: usize = 704;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 
 const WTS_SESSION_LOCK: usize = 0x7;
@@ -182,6 +189,7 @@ pub enum ShellEvent {
         reduced_transparency: bool,
     },
     DisplayChanged,
+    IgnoreUpdate(String),
 }
 
 #[derive(Debug, Clone)]
@@ -198,6 +206,7 @@ enum ShellCommand {
 pub struct Win32HostHandle {
     tray_hwnd_raw: isize,
     cmd_tx: Sender<ShellCommand>,
+    toast_queue: Arc<Mutex<VecDeque<ToastPayload>>>,
     join: Arc<Mutex<Option<JoinHandle<()>>>>,
     tray_registered: bool,
     hotkey_active: Arc<Mutex<bool>>,
@@ -210,6 +219,25 @@ impl Win32HostHandle {
 
     pub fn hotkey_is_active(&self) -> bool {
         self.hotkey_active.lock().map(|g| *g).unwrap_or(false)
+    }
+
+    pub fn show_toast(&self, payload: ToastPayload) {
+        if let Ok(mut q) = self.toast_queue.lock() {
+            if q.len() >= 8 {
+                q.pop_front();
+            }
+            q.push_back(payload);
+        }
+        if self.tray_hwnd_raw != 0 {
+            unsafe {
+                let _ = PostMessageW(
+                    Some(HWND(self.tray_hwnd_raw as *mut _)),
+                    WM_SHELL_TOAST,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
+            }
+        }
     }
 
     pub fn sync_tray_and_island(&self) {
@@ -293,6 +321,7 @@ struct ShellState {
     runtime: Arc<AppRuntime>,
     on_event: Arc<dyn Fn(ShellEvent) + Send + Sync>,
     cmd_rx: RefCell<Receiver<ShellCommand>>,
+    toast_queue: Arc<Mutex<VecDeque<ToastPayload>>>,
     tray_hwnd: HWND,
     dot_hwnd: HWND,
     preview_hwnd: HWND,
@@ -307,10 +336,17 @@ struct ShellState {
     preview_visible: Cell<bool>,
     preview_gen: Cell<u64>,
     preview_from_hover: Cell<bool>,
+    active_toast_kind: Cell<Option<ToastKind>>,
+    active_update_version: RefCell<Option<String>>,
     dot_hovered: Cell<bool>,
     dot_dwell_gen: Cell<u64>,
     dot_dwell_start_pt: Cell<POINT>,
     dot_dpi: Cell<u32>,
+    hover_progress: Cell<f32>,
+    hover_target: Cell<f32>,
+    hover_anim_running: Cell<bool>,
+    hover_anim_last: RefCell<Option<Instant>>,
+    hover_anim_work: Cell<Option<(WorkArea, IslandPlacement)>>,
     read_only: bool,
     smoke: bool,
 }
@@ -330,6 +366,8 @@ pub fn spawn(
     on_event: Arc<dyn Fn(ShellEvent) + Send + Sync>,
 ) -> Result<Win32HostHandle, String> {
     let (cmd_tx, cmd_rx) = mpsc::channel::<ShellCommand>();
+    let toast_queue: Arc<Mutex<VecDeque<ToastPayload>>> = Arc::new(Mutex::new(VecDeque::new()));
+    let toast_queue_thread = toast_queue.clone();
     let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<(isize, bool), String>>(1);
     let hotkey_active_flag = Arc::new(Mutex::new(false));
     let hk_flag_thread = hotkey_active_flag.clone();
@@ -462,6 +500,7 @@ pub fn spawn(
                 runtime,
                 on_event,
                 cmd_rx: RefCell::new(cmd_rx),
+                toast_queue: toast_queue_thread,
                 tray_hwnd,
                 dot_hwnd,
                 preview_hwnd,
@@ -476,10 +515,17 @@ pub fn spawn(
                 preview_visible: Cell::new(false),
                 preview_gen: Cell::new(0),
                 preview_from_hover: Cell::new(false),
+                active_toast_kind: Cell::new(None),
+                active_update_version: RefCell::new(None),
                 dot_hovered: Cell::new(false),
                 dot_dwell_gen: Cell::new(0),
                 dot_dwell_start_pt: Cell::new(POINT::default()),
                 dot_dpi: Cell::new(96),
+                hover_progress: Cell::new(0.0),
+                hover_target: Cell::new(0.0),
+                hover_anim_running: Cell::new(false),
+                hover_anim_last: RefCell::new(None),
+                hover_anim_work: Cell::new(None),
                 read_only,
                 smoke,
             });
@@ -502,6 +548,7 @@ pub fn spawn(
                 }
                 let _ = KillTimer(Some(tray_hwnd), TIMER_PREVIEW_EXPIRE);
                 let _ = KillTimer(Some(dot_hwnd), TIMER_DOT_DWELL);
+                let _ = KillTimer(Some(dot_hwnd), TIMER_DOT_ANIM);
             }
 
             state.hotkeys.borrow_mut().clear();
@@ -529,6 +576,7 @@ pub fn spawn(
     Ok(Win32HostHandle {
         tray_hwnd_raw,
         cmd_tx,
+        toast_queue,
         join: Arc::new(Mutex::new(Some(join))),
         tray_registered,
         hotkey_active: hotkey_active_flag,
@@ -645,8 +693,14 @@ impl ShellState {
 
         if is_fullscreen || behavior == IslandBehavior::Off {
             self.cancel_dot_dwell();
+            self.stop_hover_anim(true);
             island::hide_immediate(self.dot_hwnd);
             if behavior == IslandBehavior::Off {
+                self.hide_preview();
+            } else if self.preview_from_hover.get()
+                || self.active_toast_kind.get() == Some(ToastKind::UpdateReminder)
+            {
+                // Never leave hover pill or desktop update reminder over fullscreen games.
                 self.hide_preview();
             }
             return;
@@ -716,6 +770,10 @@ impl ShellState {
     }
 
     fn show_preview_for_target(&self, work: WorkArea, placement: IslandPlacement, from_hover: bool) {
+        self.active_toast_kind.set(None);
+        *self.active_update_version.borrow_mut() = None;
+        island::set_preview_click_through(self.preview_hwnd, true);
+
         let summary = self.cached_summary.borrow().clone();
         let seq = self.cached_summary_seq.get();
         let pill_rect = island::compute_preview_pill_rect(work, placement);
@@ -762,14 +820,234 @@ impl ShellState {
         }
     }
 
+    fn drain_toasts(&self) {
+        let mut latest_gear = None;
+        let mut latest_update = None;
+        if let Ok(mut q) = self.toast_queue.lock() {
+            while let Some(item) = q.pop_front() {
+                match item.kind {
+                    ToastKind::GearShift => latest_gear = Some(item),
+                    ToastKind::UpdateReminder => latest_update = Some(item),
+                }
+            }
+        }
+        // Prefer gear-shift toast if both arrive simultaneously (coalesce rapid shifts).
+        if let Some(t) = latest_gear {
+            self.show_toast_now(t);
+        } else if let Some(t) = latest_update {
+            self.show_toast_now(t);
+        }
+    }
+
+    fn show_toast_now(&self, toast: ToastPayload) {
+        let (_, _, behavior, placement, _, is_fullscreen, borderless_qualified, fg_display_id, displays) =
+            self.runtime.island_context();
+        if behavior == IslandBehavior::Off {
+            return;
+        }
+        // Update reminders are strictly desktop-only — never interrupt fullscreen games.
+        if toast.kind == ToastKind::UpdateReminder && is_fullscreen {
+            return;
+        }
+
+        let target_disp = match toast.kind {
+            ToastKind::GearShift => match island::decide_preview_target(
+                is_fullscreen,
+                borderless_qualified,
+                fg_display_id.as_deref(),
+                &displays,
+            ) {
+                PreviewTarget::SameScreen(d) | PreviewTarget::SecondaryScreen(d) => Some(d),
+                PreviewTarget::Hidden(_) => None,
+            },
+            ToastKind::UpdateReminder => displays
+                .iter()
+                .find(|d| d.primary)
+                .or_else(|| displays.first())
+                .cloned(),
+        };
+        let Some(disp) = target_disp else {
+            return;
+        };
+
+        let work = WorkArea::from_display(&disp);
+        let width_dip = island::estimate_toast_width_dip(&toast.text);
+        let pill_rect = island::compute_pill_rect_for_width(work, placement, width_dip);
+        let Some(bmp) = island::render_pill_with_text_bitmap(
+            pill_rect.w,
+            pill_rect.h,
+            work.dpi,
+            toast.signal,
+            &toast.text,
+            toast.highlight_warn,
+            1.0,
+        ) else {
+            return;
+        };
+
+        self.stop_hover_anim(false);
+        self.cancel_dot_dwell();
+
+        let interactive = toast.kind == ToastKind::UpdateReminder && !is_fullscreen;
+        island::set_preview_click_through(self.preview_hwnd, !interactive);
+        island::present_layered_bitmap(self.preview_hwnd, &bmp, pill_rect.x, pill_rect.y);
+        island::show_preview_topmost_noactivate(self.preview_hwnd, pill_rect);
+
+        self.preview_visible.set(true);
+        self.preview_from_hover.set(false);
+        self.active_toast_kind.set(Some(toast.kind));
+        *self.active_update_version.borrow_mut() = toast.version;
+
+        let next_gen = self.preview_gen.get().wrapping_add(1);
+        self.preview_gen.set(next_gen);
+        unsafe {
+            let _ = SetTimer(
+                Some(self.tray_hwnd),
+                TIMER_PREVIEW_EXPIRE,
+                toast.duration_ms.max(1_000),
+                None,
+            );
+        }
+    }
+
     fn hide_preview(&self) {
         unsafe {
             let _ = KillTimer(Some(self.tray_hwnd), TIMER_PREVIEW_EXPIRE);
         }
+        self.stop_hover_anim(false);
         self.preview_gen.set(self.preview_gen.get().wrapping_add(1));
         self.preview_visible.set(false);
         self.preview_from_hover.set(false);
+        self.active_toast_kind.set(None);
+        *self.active_update_version.borrow_mut() = None;
+        island::set_preview_click_through(self.preview_hwnd, true);
         island::hide_immediate(self.preview_hwnd);
+    }
+
+    fn start_hover_anim(&self, target: f32, work: WorkArea, placement: IslandPlacement) {
+        let reduced = self.runtime.is_reduced_motion();
+        self.hover_target.set(target);
+        self.hover_anim_work.set(Some((work, placement)));
+
+        if reduced {
+            self.stop_hover_anim(false);
+            self.hover_progress.set(target);
+            if target >= 0.5 {
+                self.show_preview_for_target(work, placement, true);
+            } else if self.preview_from_hover.get() {
+                self.hide_preview();
+            }
+            return;
+        }
+
+        // Cancel any active non-hover timer when hover morph takes over.
+        unsafe {
+            let _ = KillTimer(Some(self.tray_hwnd), TIMER_PREVIEW_EXPIRE);
+        }
+        self.active_toast_kind.set(None);
+        *self.active_update_version.borrow_mut() = None;
+        island::set_preview_click_through(self.preview_hwnd, true);
+        self.preview_from_hover.set(true);
+        *self.hover_anim_last.borrow_mut() = Some(Instant::now());
+
+        if !self.hover_anim_running.replace(true) {
+            unsafe {
+                let _ = SetTimer(
+                    Some(self.dot_hwnd),
+                    TIMER_DOT_ANIM,
+                    ISLAND_ANIM_FRAME_MS,
+                    None,
+                );
+            }
+        }
+        self.render_hover_anim_frame(work, placement, self.hover_progress.get());
+    }
+
+    fn stop_hover_anim(&self, reset_progress: bool) {
+        if self.hover_anim_running.replace(false) {
+            unsafe {
+                let _ = KillTimer(Some(self.dot_hwnd), TIMER_DOT_ANIM);
+            }
+        }
+        *self.hover_anim_last.borrow_mut() = None;
+        if reset_progress {
+            self.hover_progress.set(0.0);
+            self.hover_target.set(0.0);
+            self.hover_anim_work.set(None);
+        }
+    }
+
+    fn render_hover_anim_frame(&self, work: WorkArea, placement: IslandPlacement, progress: f32) {
+        let eased = island::ease_out_cubic(progress);
+        let dot_rect = island::compute_desktop_dot_rect(work, placement);
+        let pill_rect = island::compute_preview_pill_rect(work, placement);
+        let cur_rect = island::interpolate_pill_rect(dot_rect, pill_rect, eased);
+        let summary = self.cached_summary.borrow().clone();
+        let text = island::format_preview_line(&summary);
+        let text_alpha = ((eased - 0.18) / 0.82).clamp(0.0, 1.0);
+        let win_alpha = (255.0 * (0.35 + 0.65 * eased)).round().clamp(0.0, 255.0) as u8;
+
+        if let Some(bmp) = island::render_pill_with_text_bitmap(
+            cur_rect.w,
+            cur_rect.h,
+            work.dpi,
+            summary.signal,
+            &text,
+            summary.is_clamped,
+            text_alpha,
+        ) {
+            island::present_layered_bitmap_alpha(
+                self.preview_hwnd,
+                &bmp,
+                cur_rect.x,
+                cur_rect.y,
+                win_alpha,
+            );
+            island::show_preview_topmost_noactivate(self.preview_hwnd, cur_rect);
+            self.preview_visible.set(true);
+        }
+    }
+
+    fn handle_hover_anim_tick(&self) {
+        let Some((work, placement)) = self.hover_anim_work.get() else {
+            self.stop_hover_anim(true);
+            return;
+        };
+        let now = Instant::now();
+        let dt_ms = self
+            .hover_anim_last
+            .borrow()
+            .map(|prev| (now.duration_since(prev).as_secs_f32() * 1000.0).clamp(1.0, 50.0))
+            .unwrap_or(ISLAND_ANIM_FRAME_MS as f32);
+        *self.hover_anim_last.borrow_mut() = Some(now);
+
+        let target = self.hover_target.get();
+        let next = island::step_island_progress(
+            self.hover_progress.get(),
+            target,
+            dt_ms,
+            self.runtime.is_reduced_motion(),
+        );
+        self.hover_progress.set(next);
+
+        if target <= 0.001 && next <= 0.001 {
+            // Fully collapsed back to dot — strictly kill timer at rest!
+            self.stop_hover_anim(true);
+            self.preview_visible.set(false);
+            self.preview_from_hover.set(false);
+            island::hide_immediate(self.preview_hwnd);
+            return;
+        }
+
+        if target >= 0.999 && next >= 0.999 {
+            // Fully expanded — present final crisp cached pill and kill timer at rest!
+            self.stop_hover_anim(false);
+            self.hover_progress.set(1.0);
+            self.show_preview_for_target(work, placement, true);
+            return;
+        }
+
+        self.render_hover_anim_frame(work, placement, next);
     }
 
     fn handle_hotkey(&self, hotkey_id: i32) {
@@ -858,8 +1136,23 @@ impl ShellState {
     fn handle_dot_mouse_leave(&self) {
         self.dot_hovered.set(false);
         self.cancel_dot_dwell();
-        if self.preview_from_hover.get() {
-            self.hide_preview();
+        if self.preview_from_hover.get() || self.hover_progress.get() > 0.0 || self.hover_anim_running.get() {
+            let (_, _, _, placement, _, is_fullscreen, _, _, displays) =
+                self.runtime.island_context();
+            if is_fullscreen || self.runtime.is_reduced_motion() {
+                self.stop_hover_anim(true);
+                self.hide_preview();
+            } else {
+                let target_display = displays
+                    .iter()
+                    .find(|d| d.primary)
+                    .or_else(|| displays.first());
+                let work = match target_display {
+                    Some(d) => WorkArea::from_display(d),
+                    None => WorkArea::from_rect(monitor_work_area_for_window(self.dot_hwnd), 96),
+                };
+                self.start_hover_anim(0.0, work, placement);
+            }
         }
         self.sync_island_state();
     }
@@ -867,6 +1160,12 @@ impl ShellState {
     fn handle_dot_dwell_fired(&self) {
         self.cancel_dot_dwell();
         if !self.dot_hovered.get() {
+            return;
+        }
+        // Don't clobber an active toast or hotkey preview on hover dwell.
+        if self.active_toast_kind.get().is_some()
+            || (self.preview_visible.get() && !self.preview_from_hover.get())
+        {
             return;
         }
         let (_, _, behavior, placement, _, is_fullscreen, _, _, displays) =
@@ -882,7 +1181,7 @@ impl ShellState {
             Some(d) => WorkArea::from_display(d),
             None => WorkArea::from_rect(monitor_work_area_for_window(self.dot_hwnd), 96),
         };
-        self.show_preview_for_target(work, placement, true);
+        self.start_hover_anim(1.0, work, placement);
     }
 
     fn handle_tray_menu(&self) {
@@ -945,6 +1244,14 @@ unsafe extern "system" fn tray_wndproc(
         WM_SHELL_HIDE_PREVIEW => {
             if let Some(sh) = current_shell() {
                 sh.hide_preview();
+            }
+            LRESULT(0)
+        }
+        WM_SHELL_TOAST => {
+            if let Some(sh) = current_shell() {
+                if !sh.smoke {
+                    sh.drain_toasts();
+                }
             }
             LRESULT(0)
         }
@@ -1086,6 +1393,12 @@ unsafe extern "system" fn dot_wndproc(
             }
             LRESULT(0)
         }
+        WM_TIMER if wparam.0 == TIMER_DOT_ANIM => {
+            if let Some(sh) = current_shell() {
+                sh.handle_hover_anim_tick();
+            }
+            LRESULT(0)
+        }
         WM_LBUTTONUP => {
             if let Some(sh) = current_shell() {
                 sh.cancel_dot_dwell();
@@ -1111,5 +1424,30 @@ unsafe extern "system" fn preview_wndproc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+    match msg {
+        WM_LBUTTONUP => {
+            if let Some(sh) = current_shell() {
+                if sh.active_toast_kind.get() == Some(ToastKind::UpdateReminder) {
+                    sh.hide_preview();
+                    sh.emit(ShellEvent::OpenDashboard(Some("settings".into())));
+                    return LRESULT(0);
+                }
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
+        WM_RBUTTONUP => {
+            if let Some(sh) = current_shell() {
+                if sh.active_toast_kind.get() == Some(ToastKind::UpdateReminder) {
+                    let ver = sh.active_update_version.borrow().clone();
+                    sh.hide_preview();
+                    if let Some(v) = ver {
+                        sh.emit(ShellEvent::IgnoreUpdate(v));
+                    }
+                    return LRESULT(0);
+                }
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
+        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
 }

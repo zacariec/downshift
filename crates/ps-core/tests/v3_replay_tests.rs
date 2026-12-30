@@ -1316,3 +1316,173 @@ fn v33_config_backward_compat_without_learned_game_rungs() {
     assert!(warn.is_none());
     assert!(cfg.learned_game_rungs.is_empty());
 }
+
+#[test]
+fn v35_config_backward_compat_and_new_fields_roundtrip() {
+    let dir = TempDir::new("v35_compat");
+    let store = dir.store();
+    let p = v3_config_path(&store);
+    fs::create_dir_all(store.root()).unwrap();
+    fs::write(&p, r#"{"schemaVersion": 3, "dryRun": false}"#).unwrap();
+    let (cfg, warn) = load_v3_config(&p);
+    assert!(warn.is_none());
+    assert!(cfg.gear_shift_toast);
+    assert_eq!(cfg.ignored_update_version, None);
+    assert_eq!(cfg.update_remind_hours, 4);
+
+    // Invalid remind hours falls back to 4.
+    fs::write(
+        &p,
+        r#"{"schemaVersion": 3, "updateRemindHours": 99}"#,
+    )
+    .unwrap();
+    let (cfg_bad, warn_bad) = load_v3_config(&p);
+    assert!(warn_bad.is_none());
+    assert_eq!(cfg_bad.update_remind_hours, 4);
+
+    // Roundtrip custom values.
+    let mut custom = V3Config::default();
+    custom.gear_shift_toast = false;
+    custom.ignored_update_version = Some("3.6.0".into());
+    custom.update_remind_hours = 12;
+    save_v3_config(&store, &custom).unwrap();
+    let (loaded, warn2) = load_v3_config(&p);
+    assert!(warn2.is_none());
+    assert!(!loaded.gear_shift_toast);
+    assert_eq!(loaded.ignored_update_version.as_deref(), Some("3.6.0"));
+    assert_eq!(loaded.update_remind_hours, 12);
+}
+
+#[test]
+fn v35_nvml_compute_bg_ai_detection_gears_and_precedence() {
+    let caps = rtx_5090_caps();
+    let rungs = derive_rungs(&caps);
+    let mut cfg = V3Config::default();
+    let mut clf = WorkloadClassifier::new(120);
+    let mut gov = AdaptiveGovernor::new(false);
+    let mut thermal = V3ThermalGuard::new(ThermalPreset::Balanced76);
+
+    // Unfocused browser in foreground, Ollama CUDA running in background via NVML.
+    let mut bg = quiet_obs(0, 0);
+    bg.foreground.exe = Some("chrome.exe".into());
+    bg.nvml_compute_procs = Some(1);
+    bg.nvml_compute_vram_mb = Some(8_192);
+    bg.gpu_util_pct = Some(28.0);
+    bg.gpu_mem_util_pct = Some(42.0);
+    let _ = clf.step(&bg, &cfg.game_tiers);
+
+    // After 1_000 ms (new AI_ENTER_MS), enters LocalAi!
+    bg.now_ms = 1_000;
+    let w_ai = clf.step(&bg, &cfg.game_tiers);
+    assert_eq!(w_ai.observed_kind, WorkloadKind::LocalAi);
+    assert_eq!(w_ai.label, "Local AI (Background)");
+
+    // Efficiency -> R4, Cruising
+    cfg.ai_mode = AiMode::Efficiency;
+    let d_eff = gov.evaluate(&bg, &w_ai, &cfg, &rungs, &mut thermal, Some(1));
+    assert_eq!(d_eff.effective_rung, 4);
+    assert_eq!(d_eff.phase, GovernorPhase::Cruising);
+
+    // Max -> R5, Cruising
+    cfg.ai_mode = AiMode::Max;
+    let d_max = gov.evaluate(&bg, &w_ai, &cfg, &rungs, &mut thermal, Some(4));
+    assert_eq!(d_max.effective_rung, 5);
+    assert_eq!(d_max.phase, GovernorPhase::Cruising);
+
+    // Whisper -> R2, Cruising
+    cfg.ai_mode = AiMode::Whisper;
+    let d_wh = gov.evaluate(&bg, &w_ai, &cfg, &rungs, &mut thermal, Some(5));
+    assert_eq!(d_wh.effective_rung, 2);
+    assert_eq!(d_wh.phase, GovernorPhase::Cruising);
+
+    // Hard ThermalGuard precedence over AI Max R5!
+    cfg.ai_mode = AiMode::Max;
+    bg.now_ms = 2_000;
+    bg.gpu_temp_c = Some(83.0);
+    let d_hot = gov.evaluate(&bg, &w_ai, &cfg, &rungs, &mut thermal, Some(5));
+    assert!(d_hot.is_clamped);
+    assert_eq!(d_hot.phase, GovernorPhase::ThermalLimit);
+    assert!(d_hot.effective_rung < 5);
+
+    // Active foreground Game preempts background Local AI!
+    let mut g = game_obs(3_000, "cs2.exe", 240, 1, 80.0, 220.0, 190.0, 62.0);
+    g.nvml_compute_procs = Some(1);
+    g.nvml_compute_vram_mb = Some(8_192);
+    let _ = clf.step(&g, &cfg.game_tiers);
+    g.now_ms = 4_200;
+    let w_game = clf.step(&g, &cfg.game_tiers);
+    assert_eq!(w_game.observed_kind, WorkloadKind::Game);
+}
+
+#[test]
+fn v35_amd_wddm_bg_ai_detection_via_pid_vram_compute_and_3d() {
+    let tiers = BTreeMap::new();
+
+    // Case 1: AMD ROCm/HIP background compute >= 12%
+    let mut clf1 = WorkloadClassifier::new(120);
+    let mut obs1 = quiet_obs(0, 0);
+    obs1.foreground.exe = Some("code.exe".into());
+    obs1.bg_ai_process = Some("ollama_llama_server.exe".into());
+    obs1.bg_ai_compute_pct = Some(14.0);
+    obs1.bg_ai_vram_mb = Some(600);
+    let _ = clf1.step(&obs1, &tiers);
+    obs1.now_ms = 1_000;
+    let w1 = clf1.step(&obs1, &tiers);
+    assert_eq!(w1.observed_kind, WorkloadKind::LocalAi);
+    assert_eq!(w1.label, "Local AI · ollama_llama_server.exe");
+
+    // Case 2: Vulkan / DirectML background 3D >= 15%
+    let mut clf2 = WorkloadClassifier::new(120);
+    let mut obs2 = quiet_obs(0, 0);
+    obs2.foreground.exe = Some("explorer.exe".into());
+    obs2.bg_ai_process = Some("llama-server.exe".into());
+    obs2.bg_ai_3d_pct = Some(22.0);
+    let _ = clf2.step(&obs2, &tiers);
+    obs2.now_ms = 1_000;
+    let w2 = clf2.step(&obs2, &tiers);
+    assert_eq!(w2.observed_kind, WorkloadKind::LocalAi);
+    assert_eq!(w2.label, "Local AI · llama-server.exe");
+
+    // Case 3: Large VRAM >= 1024 MB + gpu_util >= 15%
+    let mut clf3 = WorkloadClassifier::new(120);
+    let mut obs3 = quiet_obs(0, 0);
+    obs3.foreground.exe = Some("msedge.exe".into());
+    obs3.bg_ai_process = Some("comfyui.exe".into());
+    obs3.bg_ai_vram_mb = Some(4_096);
+    obs3.gpu_util_pct = Some(30.0);
+    let _ = clf3.step(&obs3, &tiers);
+    obs3.now_ms = 1_000;
+    let w3 = clf3.step(&obs3, &tiers);
+    assert_eq!(w3.observed_kind, WorkloadKind::LocalAi);
+    assert_eq!(w3.label, "Local AI · comfyui.exe");
+}
+
+#[test]
+fn v35_idle_model_sitting_in_vram_stays_on_desktop_r1() {
+    let caps = rtx_5090_caps();
+    let rungs = derive_rungs(&caps);
+    let cfg = V3Config::default();
+    let mut clf = WorkloadClassifier::new(120);
+    let mut gov = AdaptiveGovernor::new(false);
+    let mut thermal = V3ThermalGuard::new(ThermalPreset::Balanced76);
+
+    let mut idle_model = quiet_obs(0, 0);
+    idle_model.foreground.exe = Some("ollama.exe".into());
+    idle_model.fg_vram_mb = Some(16_384);
+    idle_model.nvml_compute_procs = Some(1);
+    idle_model.nvml_compute_vram_mb = Some(16_384);
+    idle_model.bg_ai_process = Some("ollama.exe".into());
+    idle_model.bg_ai_vram_mb = Some(16_384);
+    idle_model.gpu_util_pct = Some(2.0);
+    idle_model.gpu_mem_util_pct = Some(1.0);
+    idle_model.bg_ai_compute_pct = Some(0.0);
+    idle_model.bg_ai_3d_pct = Some(0.0);
+    idle_model.total_compute_pct = Some(0.0);
+
+    let _ = clf.step(&idle_model, &cfg.game_tiers);
+    idle_model.now_ms = 5_000;
+    let w = clf.step(&idle_model, &cfg.game_tiers);
+    assert_eq!(w.observed_kind, WorkloadKind::Desktop);
+    let d = gov.evaluate(&idle_model, &w, &cfg, &rungs, &mut thermal, Some(1));
+    assert_eq!(d.effective_rung, 1);
+}

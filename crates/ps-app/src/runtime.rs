@@ -13,6 +13,7 @@ use crate::ipc::{
     UiAbout, UiCapabilities, UiDecisionRow, UiDisplayRow, UiGameRuleRow, UiNotice, UiRungItem,
     UiRungState, UiSettings, UiTelemetry, UiWorkload, V3UiCommand, V3UiSnapshot,
 };
+use crate::island::{ToastKind, ToastPayload, GEAR_SHIFT_TOAST_MS, UPDATE_TOAST_MS};
 use crate::updater::{self, ReleaseInfo, UpdateCheckResult, UpdateError, WinHttpTransport};
 use chrono::Local;
 use ps_core::{
@@ -59,6 +60,7 @@ pub struct AppRuntime {
     ui_visible: AtomicBool,
     stop_flag: AtomicBool,
     notify_ui: Arc<dyn Fn() + Send + Sync>,
+    toast_handler: Mutex<Option<Arc<dyn Fn(ToastPayload) + Send + Sync>>>,
 }
 
 struct RuntimeState {
@@ -77,6 +79,7 @@ struct RuntimeState {
     recent_decisions: VecDeque<DecisionLogEntry>,
     diagnostics: DiagnosticsRecorder,
     last_logged_key: Option<(WorkloadKind, u8, bool)>,
+    prev_toast_state: Option<(WorkloadKind, u8, bool)>,
     fullscreen_hotkey_error: Option<String>,
     hotkey_registered_label: Option<String>,
     preview_skip_reason: Option<String>,
@@ -106,6 +109,7 @@ struct UpdateState {
     error: Option<String>,
     last_checked: Option<String>,
     last_check_instant: Option<Instant>,
+    last_remind_instant: Option<Instant>,
 }
 
 impl Default for UpdateState {
@@ -120,6 +124,7 @@ impl Default for UpdateState {
             error: None,
             last_checked: None,
             last_check_instant: None,
+            last_remind_instant: None,
         }
     }
 }
@@ -355,6 +360,7 @@ impl AppRuntime {
                 recent_decisions: VecDeque::with_capacity(MAX_RECENT_DECISIONS),
                 diagnostics: DiagnosticsRecorder::new(),
                 last_logged_key: None,
+                prev_toast_state: None,
                 fullscreen_hotkey_error: None,
                 hotkey_registered_label: None,
                 preview_skip_reason: None,
@@ -378,6 +384,7 @@ impl AppRuntime {
             ui_visible: AtomicBool::new(false),
             stop_flag: AtomicBool::new(false),
             notify_ui,
+            toast_handler: Mutex::new(None),
         });
 
         // Take one immediate read-only sample so tray / smoke / first open have real telemetry.
@@ -407,6 +414,19 @@ impl AppRuntime {
 
     pub fn set_ui_visible(&self, visible: bool) {
         self.ui_visible.store(visible, Ordering::Relaxed);
+    }
+
+    pub fn set_toast_handler(&self, handler: Arc<dyn Fn(ToastPayload) + Send + Sync>) {
+        if let Ok(mut slot) = self.toast_handler.lock() {
+            *slot = Some(handler);
+        }
+    }
+
+    fn send_toast(&self, payload: ToastPayload) {
+        let handler = self.toast_handler.lock().ok().and_then(|g| g.clone());
+        if let Some(h) = handler {
+            h(payload);
+        }
     }
 
     pub fn set_system_dark(&self, dark: bool) {
@@ -567,6 +587,7 @@ impl AppRuntime {
                     }
                     rt.poll_once(false);
                     rt.maybe_auto_check_updates();
+                    rt.maybe_remind_update();
                 }
             })
             .ok();
@@ -793,10 +814,52 @@ impl AppRuntime {
         }
     }
 
+    fn maybe_remind_update(&self) {
+        if self.smoke {
+            return;
+        }
+        let now = Instant::now();
+        let toast = {
+            let Ok(mut st) = self.inner.lock() else {
+                return;
+            };
+            if st.update.status != "available" {
+                return;
+            }
+            let eligible = should_show_update_reminder(
+                st.update.latest_version.as_deref(),
+                st.config.ignored_update_version.as_deref(),
+                st.config.update_remind_hours,
+                st.last_obs.foreground.is_fullscreen_candidate,
+                st.config.island_behavior,
+                st.update.last_remind_instant,
+                now,
+            );
+            if !eligible {
+                return;
+            }
+            let Some(ver) = st.update.latest_version.clone() else {
+                return;
+            };
+            st.update.last_remind_instant = Some(now);
+            let norm = normalize_version_tag(&ver);
+            ToastPayload {
+                kind: ToastKind::UpdateReminder,
+                signal: WorkloadSignal::Active,
+                text: format!("Update v{norm} ready · Click to open"),
+                version: Some(norm),
+                highlight_warn: false,
+                duration_ms: UPDATE_TOAST_MS,
+            }
+        };
+        self.send_toast(toast);
+    }
+
     pub fn check_for_updates_async(self: &Arc<Self>, manual: bool) {
         if self.smoke {
             return;
         }
+        let mut cfg_to_save: Option<V3Config> = None;
         {
             let Ok(mut st) = self.inner.lock() else {
                 return;
@@ -807,10 +870,17 @@ impl AppRuntime {
             ) {
                 return;
             }
+            // Manual check explicitly clears any ignored version so users can re-evaluate.
+            if manual && st.config.ignored_update_version.take().is_some() && !self.read_only_flag {
+                cfg_to_save = Some(st.config.clone());
+            }
             st.update.status = "checking".into();
             st.update.error = None;
             st.update.download_progress = None;
             st.update.last_check_instant = Some(Instant::now());
+        }
+        if let Some(cfg) = cfg_to_save {
+            let _ = save_v3_config(&self.store, &cfg);
         }
         (self.notify_ui)();
 
@@ -1033,6 +1103,11 @@ impl AppRuntime {
         let nvml = self.hw.sample_nvml_v3(target_uuid.as_deref());
         let cpu = self.hw.sample_cpu_v3();
         let pdh = self.hw.sample_pdh();
+        let bg_ai_procs = if self.smoke {
+            Vec::new()
+        } else {
+            self.hw.scan_background_ai_processes()
+        };
         let fg: ForegroundContext = self.hw.inspect_foreground();
         let idle_secs = self.hw.user_idle_secs();
 
@@ -1055,6 +1130,7 @@ impl AppRuntime {
         };
 
         let mut learned_cfg_to_save: Option<V3Config> = None;
+        let mut gear_toast_to_send: Option<ToastPayload> = None;
         {
             let mut st = self.inner.lock().unwrap();
 
@@ -1097,31 +1173,97 @@ impl AppRuntime {
                 None => (None, None, 0, 0, FpsQuality::Unavailable),
             };
 
-            let (nvml_q, temp_c, temp_q, power_mw, limit_mw, clock_mhz, pstate, gpu_util, gpu_uuid) =
-                match &nvml {
-                    Some(n) => (
-                        n.nvml_quality,
-                        n.temp_c,
-                        n.temp_quality,
-                        n.power_mw,
-                        n.power_limit_mw,
-                        n.clock_mhz,
-                        n.pstate,
-                        n.gpu_util_pct,
-                        n.uuid.clone(),
-                    ),
-                    None => (
-                        SignalQuality::Unavailable,
-                        None,
-                        SignalQuality::Unavailable,
-                        None,
-                        None,
-                        None,
-                        None,
-                        None,
-                        None,
-                    ),
-                };
+            let (
+                nvml_q,
+                temp_c,
+                temp_q,
+                power_mw,
+                limit_mw,
+                clock_mhz,
+                pstate,
+                gpu_util,
+                gpu_mem_util,
+                nvml_compute_procs,
+                mut nvml_compute_vram,
+                nvml_compute_pids,
+                gpu_uuid,
+            ) = match &nvml {
+                Some(n) => (
+                    n.nvml_quality,
+                    n.temp_c,
+                    n.temp_quality,
+                    n.power_mw,
+                    n.power_limit_mw,
+                    n.clock_mhz,
+                    n.pstate,
+                    n.gpu_util_pct,
+                    n.mem_util_pct,
+                    n.compute_procs,
+                    n.compute_vram_mb,
+                    n.compute_pids.as_slice(),
+                    n.uuid.clone(),
+                ),
+                None => (
+                    SignalQuality::Unavailable,
+                    None,
+                    SignalQuality::Unavailable,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    &[][..],
+                    None,
+                ),
+            };
+
+            // Supplement NVML compute VRAM from WDDM PDH when NVML reports 0 MB / NOT_AVAILABLE.
+            if nvml_compute_procs.unwrap_or(0) > 0 && nvml_compute_vram.unwrap_or(0) == 0 {
+                if let Some(ref map) = pdh {
+                    let sum: u64 = nvml_compute_pids
+                        .iter()
+                        .filter_map(|&pid| map.pid_vram_mb(pid))
+                        .sum();
+                    if sum > 0 {
+                        nvml_compute_vram = Some(sum);
+                    }
+                }
+            }
+
+            // Pick the most active background AI engine process using WDDM PDH metrics.
+            let mut bg_ai_process: Option<String> = None;
+            let mut bg_ai_vram_mb: Option<u64> = None;
+            let mut bg_ai_compute_pct: Option<f64> = None;
+            let mut bg_ai_3d_pct: Option<f64> = None;
+            if let Some(ref map) = pdh {
+                let mut best_score: (u8, i64, u64) = (0, -1, 0);
+                for (pid, name) in &bg_ai_procs {
+                    let c_pct = map.pid_compute_pct(*pid).unwrap_or(0.0);
+                    let d3_pct = map.pid_3d_pct(*pid).unwrap_or(0.0);
+                    let vram = map.pid_vram_mb(*pid).unwrap_or(0);
+                    let active_tier = if c_pct >= 12.0 || d3_pct >= 15.0 {
+                        2u8
+                    } else if vram >= 512 {
+                        1u8
+                    } else {
+                        0u8
+                    };
+                    let act_score = ((c_pct + d3_pct) * 100.0).round() as i64;
+                    let score = (active_tier, act_score, vram);
+                    if score > best_score && (active_tier > 0 || bg_ai_process.is_none()) {
+                        best_score = score;
+                        bg_ai_process = Some(name.clone());
+                        bg_ai_vram_mb = (vram > 0).then_some(vram);
+                        bg_ai_compute_pct = Some(c_pct);
+                        bg_ai_3d_pct = Some(d3_pct);
+                    }
+                }
+            } else if let Some((_, first_name)) = bg_ai_procs.first() {
+                bg_ai_process = Some(first_name.clone());
+            }
 
             let shared_gpu_busy = tot_3d.unwrap_or(0.0) >= 25.0 && tot_compute.unwrap_or(0.0) >= 25.0;
 
@@ -1146,7 +1288,14 @@ impl AppRuntime {
                 total_compute_pct: tot_compute,
                 video_decode_pct: vdec,
                 video_encode_pct: venc,
-                fg_vram_mb: None,
+                fg_vram_mb: fg.pid.and_then(|pid| pdh.as_ref().and_then(|m| m.pid_vram_mb(pid))),
+                nvml_compute_procs,
+                nvml_compute_vram_mb: nvml_compute_vram,
+                gpu_mem_util_pct: gpu_mem_util,
+                bg_ai_process,
+                bg_ai_vram_mb,
+                bg_ai_compute_pct,
+                bg_ai_3d_pct,
                 pdh_quality: pdh_q,
                 fps_p50,
                 fps_low_p99: fps_low,
@@ -1260,6 +1409,37 @@ impl AppRuntime {
                 st.recent_decisions.truncate(MAX_RECENT_DECISIONS);
             }
 
+            // Emit unobtrusive gear-shift island toast when active rung changes (skip initial tick).
+            if let Some((prev_kind, prev_rung, prev_clamped)) = st.prev_toast_state {
+                let changed = decision.effective_rung != prev_rung
+                    || (decision.is_clamped && !prev_clamped);
+                if changed
+                    && !is_manual_refresh
+                    && st.config.gear_shift_toast
+                    && st.config.island_behavior != IslandBehavior::Off
+                {
+                    let text = format_gear_shift_toast(prev_kind, prev_rung, &wl, &decision, &obs);
+                    let signal = if decision.is_clamped {
+                        WorkloadSignal::Attention
+                    } else {
+                        wl.signal
+                    };
+                    gear_toast_to_send = Some(ToastPayload {
+                        kind: ToastKind::GearShift,
+                        signal,
+                        text,
+                        version: None,
+                        highlight_warn: decision.is_clamped,
+                        duration_ms: GEAR_SHIFT_TOAST_MS,
+                    });
+                }
+            }
+            st.prev_toast_state = Some((
+                wl.observed_kind,
+                decision.effective_rung,
+                decision.is_clamped,
+            ));
+
             st.last_summary = Arc::new(build_island_summary(&wl, &decision, &obs));
             st.last_summary_seq = st.last_summary_seq.wrapping_add(1);
             st.last_obs = obs;
@@ -1281,6 +1461,10 @@ impl AppRuntime {
 
         if let Some(cfg) = learned_cfg_to_save {
             let _ = save_v3_config(&self.store, &cfg);
+        }
+
+        if let Some(toast) = gear_toast_to_send {
+            self.send_toast(toast);
         }
 
         if !is_manual_refresh {
@@ -1599,6 +1783,7 @@ impl AppRuntime {
                 island_placement: st.config.island_placement,
                 auto_hide_fullscreen: true,
                 living_presence: st.config.living_presence,
+                gear_shift_toast: st.config.gear_shift_toast,
                 fullscreen_hotkey_enabled: st.config.fullscreen_hotkey_enabled,
                 fullscreen_hotkey_chord: st.config.fullscreen_hotkey_chord.clone(),
                 fullscreen_hotkey_error: st.fullscreen_hotkey_error.clone(),
@@ -1614,6 +1799,7 @@ impl AppRuntime {
                 nvenc_stream_bonus: st.config.nvenc_stream_bonus,
                 io_stability_pack: st.config.io_stability_pack,
                 wireless_receiver: st.config.wireless_receiver.clone(),
+                update_remind_hours: st.config.update_remind_hours,
             },
             about: UiAbout {
                 version: updater::APP_VERSION.to_string(),
@@ -1628,6 +1814,7 @@ impl AppRuntime {
                 error: st.update.error.clone(),
                 last_checked: st.update.last_checked.clone(),
                 auto_check_updates: st.config.auto_check_updates,
+                ignored_version: st.config.ignored_update_version.clone(),
             },
             notice,
             requested_page,
@@ -1791,6 +1978,37 @@ impl AppRuntime {
                         to_save = Some(st.config.clone());
                     }
                     island_changed = true;
+                }
+                V3UiCommand::SetGearShiftToast { enabled } => {
+                    st.config.gear_shift_toast = enabled;
+                    if !self.read_only_flag {
+                        to_save = Some(st.config.clone());
+                    }
+                }
+                V3UiCommand::IgnoreUpdate { version } => {
+                    let norm = normalize_version_tag(&version);
+                    if !norm.is_empty() {
+                        st.config.ignored_update_version = Some(norm.clone());
+                        st.notice = Some(UiNotice {
+                            text: format!("Ignored update v{norm} until a newer release."),
+                            warn: false,
+                        });
+                        st.notice_expires = Some(Instant::now() + Duration::from_secs(6));
+                        if !self.read_only_flag {
+                            to_save = Some(st.config.clone());
+                        }
+                    }
+                }
+                V3UiCommand::SetUpdateRemindHours { hours } => {
+                    if matches!(hours, 0 | 2 | 4 | 12 | 24) {
+                        st.config.update_remind_hours = hours;
+                        if hours > 0 {
+                            st.update.last_remind_instant = None;
+                        }
+                        if !self.read_only_flag {
+                            to_save = Some(st.config.clone());
+                        }
+                    }
                 }
                 V3UiCommand::SetTheme { theme } => {
                     st.config.theme = theme;
@@ -2082,5 +2300,270 @@ fn build_island_summary(
         metric_text,
         stale,
         reason: decision.reason.clone(),
+    }
+}
+
+pub fn normalize_version_tag(ver: &str) -> String {
+    ver.trim().trim_start_matches(['v', 'V']).to_string()
+}
+
+/// Decide whether a periodic desktop-only update reminder toast should fire.
+pub fn should_show_update_reminder(
+    latest_version: Option<&str>,
+    ignored_version: Option<&str>,
+    remind_hours: u32,
+    is_fullscreen: bool,
+    island_behavior: IslandBehavior,
+    last_reminded: Option<Instant>,
+    now: Instant,
+) -> bool {
+    if remind_hours == 0 || is_fullscreen || island_behavior == IslandBehavior::Off {
+        return false;
+    }
+    let Some(latest) = latest_version.map(normalize_version_tag).filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    if let Some(ignored) = ignored_version.map(normalize_version_tag).filter(|s| !s.is_empty()) {
+        if latest.eq_ignore_ascii_case(&ignored) {
+            return false;
+        }
+    }
+    match last_reminded {
+        None => true,
+        Some(prev) => {
+            now.saturating_duration_since(prev) >= Duration::from_secs(u64::from(remind_hours) * 3600)
+        }
+    }
+}
+
+/// Format a concise gear-shift toast summary for the Dynamic Island pill.
+pub fn format_gear_shift_toast(
+    from_kind: WorkloadKind,
+    from_rung: u8,
+    to_wl: &WorkloadState,
+    to_dec: &GovernorDecision,
+    obs: &Observation,
+) -> String {
+    use ps_core::GovernorPhase;
+    let to_rung = to_dec.effective_rung;
+    if to_dec.is_clamped {
+        if let Some(temp) = obs.gpu_temp_c {
+            return format!("R{from_rung} → R{to_rung} · Thermal limit · {temp:.0}°C");
+        }
+        return format!("R{from_rung} → R{to_rung} · Thermal limit");
+    }
+
+    match to_wl.observed_kind {
+        WorkloadKind::Game => {
+            let exe = obs
+                .foreground
+                .exe
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Game");
+            if to_dec.phase == GovernorPhase::Calibrating {
+                format!("R{from_rung} → R{to_rung} · {exe} · calibrating")
+            } else if obs.fps_quality == FpsQuality::Qualified {
+                if let Some(fps) = obs.fps_p50 {
+                    format!("R{from_rung} → R{to_rung} · {fps:.0} FPS")
+                } else {
+                    format!("R{from_rung} → R{to_rung} · {exe}")
+                }
+            } else {
+                format!("R{from_rung} → R{to_rung} · {exe}")
+            }
+        }
+        WorkloadKind::LocalAi => {
+            if from_kind != WorkloadKind::LocalAi {
+                format!("R{from_rung} → R{to_rung} · {}", to_wl.label)
+            } else {
+                format!("R{from_rung} → R{to_rung} · Local AI")
+            }
+        }
+        _ => format!("R{from_rung} → R{to_rung} · {}", to_wl.label),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ps_core::{ConstrainedTarget, GovernorPhase, RungIntent};
+
+    fn dummy_dec(rung: u8, phase: GovernorPhase, clamped: bool) -> GovernorDecision {
+        GovernorDecision {
+            observed_workload: WorkloadKind::Game,
+            control_mode: ControlMode::Auto,
+            user_intent_rung: None,
+            proposed_rung: rung,
+            ceiling_rung: clamped.then_some(rung),
+            effective_rung: rung,
+            constrained: ConstrainedTarget {
+                rung,
+                intent: RungIntent::Cap {
+                    max_clock_mhz: None,
+                    power_limit_mw: None,
+                },
+                max_clock_mhz: None,
+                power_limit_mw: None,
+                ceiling_rung: clamped.then_some(rung),
+                clamped_by_thermal: clamped,
+                thermal_blocked_release: false,
+                protection_unavailable: false,
+                blocked_reason: None,
+            },
+            verified_rung: None,
+            is_dry_run: false,
+            is_clamped: clamped,
+            is_stabilized: false,
+            is_frozen: false,
+            freeze_reason: None,
+            cpu_bottleneck_uncertain: false,
+            resolved_game_tier: None,
+            tier_tentative: false,
+            phase,
+            phase_label: phase.label().into(),
+            target_fps: None,
+            learned_rung_update: None,
+            reason: String::new(),
+            dry_run_line: String::new(),
+        }
+    }
+
+    #[test]
+    fn v35_gear_shift_toast_formatting() {
+        let mut obs = Observation::default();
+        obs.foreground.exe = Some("cs2.exe".into());
+        obs.fps_quality = FpsQuality::Qualified;
+        obs.fps_p50 = Some(312.0);
+        obs.gpu_temp_c = Some(81.0);
+
+        let mut wl = WorkloadState::default();
+        wl.observed_kind = WorkloadKind::Game;
+        assert_eq!(
+            format_gear_shift_toast(
+                WorkloadKind::Desktop,
+                1,
+                &wl,
+                &dummy_dec(4, GovernorPhase::Calibrating, false),
+                &obs
+            ),
+            "R1 → R4 · cs2.exe · calibrating"
+        );
+        assert_eq!(
+            format_gear_shift_toast(
+                WorkloadKind::Game,
+                4,
+                &wl,
+                &dummy_dec(3, GovernorPhase::Downshifting, false),
+                &obs
+            ),
+            "R4 → R3 · 312 FPS"
+        );
+        assert_eq!(
+            format_gear_shift_toast(
+                WorkloadKind::Game,
+                5,
+                &wl,
+                &dummy_dec(3, GovernorPhase::ThermalLimit, true),
+                &obs
+            ),
+            "R5 → R3 · Thermal limit · 81°C"
+        );
+
+        wl.observed_kind = WorkloadKind::LocalAi;
+        wl.label = "Local AI · ollama.exe".into();
+        assert_eq!(
+            format_gear_shift_toast(
+                WorkloadKind::Desktop,
+                1,
+                &wl,
+                &dummy_dec(4, GovernorPhase::Cruising, false),
+                &obs
+            ),
+            "R1 → R4 · Local AI · ollama.exe"
+        );
+    }
+
+    #[test]
+    fn v35_update_reminder_eligibility_respects_ignore_fullscreen_and_interval() {
+        let t0 = Instant::now();
+        // Eligible initially on desktop.
+        assert!(should_show_update_reminder(
+            Some("3.6.0"),
+            None,
+            4,
+            false,
+            IslandBehavior::Hover,
+            None,
+            t0
+        ));
+        // Blocked in fullscreen.
+        assert!(!should_show_update_reminder(
+            Some("3.6.0"),
+            None,
+            4,
+            true,
+            IslandBehavior::Hover,
+            None,
+            t0
+        ));
+        // Blocked when remind_hours == 0 or Island Off.
+        assert!(!should_show_update_reminder(
+            Some("3.6.0"),
+            None,
+            0,
+            false,
+            IslandBehavior::Hover,
+            None,
+            t0
+        ));
+        assert!(!should_show_update_reminder(
+            Some("3.6.0"),
+            None,
+            4,
+            false,
+            IslandBehavior::Off,
+            None,
+            t0
+        ));
+        // Blocked when ignored (handles leading 'v').
+        assert!(!should_show_update_reminder(
+            Some("v3.6.0"),
+            Some("3.6.0"),
+            4,
+            false,
+            IslandBehavior::Hover,
+            None,
+            t0
+        ));
+        // Newer release tag reminds even if older version was ignored.
+        assert!(should_show_update_reminder(
+            Some("3.7.0"),
+            Some("3.6.0"),
+            4,
+            false,
+            IslandBehavior::Hover,
+            None,
+            t0
+        ));
+        // Interval gating.
+        assert!(!should_show_update_reminder(
+            Some("3.6.0"),
+            None,
+            4,
+            false,
+            IslandBehavior::Hover,
+            Some(t0),
+            t0 + Duration::from_secs(3 * 3600)
+        ));
+        assert!(should_show_update_reminder(
+            Some("3.6.0"),
+            None,
+            4,
+            false,
+            IslandBehavior::Hover,
+            Some(t0),
+            t0 + Duration::from_secs(4 * 3600)
+        ));
     }
 }

@@ -29,8 +29,9 @@ use windows::Win32::Graphics::Gdi::{
     OUT_DEFAULT_PRECIS, TRANSPARENT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    SetWindowPos, ShowWindow, UpdateLayeredWindow, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOSIZE,
-    SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA,
+    GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, ShowWindow, UpdateLayeredWindow,
+    GWL_EXSTYLE, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE,
+    SW_SHOWNOACTIVATE, ULW_ALPHA, WS_EX_TRANSPARENT,
 };
 
 pub const DOT_SIZE_DIP: f64 = 18.0;
@@ -43,8 +44,71 @@ pub const PREVIEW_H_DIP: f64 = 32.0;
 pub const PREVIEW_CORE_DIP: f64 = 6.0;
 pub const PREVIEW_AUTO_HIDE_MS: u32 = 2_800;
 
-pub const DWELL_MS: u32 = 200;
+pub const GEAR_SHIFT_TOAST_MS: u32 = 2_400;
+pub const UPDATE_TOAST_MS: u32 = 8_000;
+
+pub const DWELL_MS: u32 = 100;
 pub const DWELL_MAX_TRAVEL_DIP: f64 = 3.0;
+pub const ISLAND_ANIM_DURATION_MS: f32 = 180.0;
+pub const ISLAND_ANIM_FRAME_MS: u32 = 16;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToastKind {
+    GearShift,
+    UpdateReminder,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToastPayload {
+    pub kind: ToastKind,
+    pub signal: WorkloadSignal,
+    pub text: String,
+    pub version: Option<String>,
+    pub highlight_warn: bool,
+    pub duration_ms: u32,
+}
+
+/// Ease-out cubic curve (`0.0 -> 0.0`, `1.0 -> 1.0`).
+pub fn ease_out_cubic(t: f32) -> f32 {
+    let c = t.clamp(0.0, 1.0);
+    let u = 1.0 - c;
+    1.0 - u * u * u
+}
+
+/// Advance linear animation progress `[0.0, 1.0]` toward `target` over `dt_ms`.
+/// When `reduced_motion` is true, snaps immediately to `target`.
+pub fn step_island_progress(current: f32, target: f32, dt_ms: f32, reduced_motion: bool) -> f32 {
+    let tgt = target.clamp(0.0, 1.0);
+    if reduced_motion {
+        return tgt;
+    }
+    let step = (dt_ms.max(0.0)) / ISLAND_ANIM_DURATION_MS;
+    if current < tgt {
+        (current + step).min(tgt)
+    } else if current > tgt {
+        (current - step).max(tgt)
+    } else {
+        tgt
+    }
+}
+
+/// Linearly interpolate screen bounds from `dot` to `pill` using eased progress `[0.0, 1.0]`.
+pub fn interpolate_pill_rect(dot: PxRect, pill: PxRect, eased: f32) -> PxRect {
+    let t = eased.clamp(0.0, 1.0) as f64;
+    let lerp = |a: i32, b: i32| -> i32 { (f64::from(a) + (f64::from(b - a)) * t).round() as i32 };
+    PxRect {
+        x: lerp(dot.x, pill.x),
+        y: lerp(dot.y, pill.y),
+        w: lerp(dot.w, pill.w).max(dot.w.min(pill.w)).max(1),
+        h: lerp(dot.h, pill.h).max(dot.h.min(pill.h)).max(1),
+    }
+}
+
+/// Estimate comfortable pill width in DIP for a compact toast string.
+pub fn estimate_toast_width_dip(text: &str) -> f64 {
+    let chars = text.chars().count() as f64;
+    (chars * 6.8 + 44.0).clamp(PREVIEW_W_DIP, 360.0)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WorkArea {
@@ -127,12 +191,16 @@ pub fn compute_desktop_dot_rect(work: WorkArea, placement: IslandPlacement) -> P
     }
 }
 
-/// Compute the compact `244 × 32 DIP` fullscreen preview pill rect inside `work`.
-pub fn compute_preview_pill_rect(work: WorkArea, placement: IslandPlacement) -> PxRect {
+/// Compute the compact fullscreen preview pill rect with custom DIP width inside `work`.
+pub fn compute_pill_rect_for_width(
+    work: WorkArea,
+    placement: IslandPlacement,
+    width_dip: f64,
+) -> PxRect {
     let safe_margin = work.dip_to_px(8.0).min(work.width() / 8);
     let max_w = (work.width() - safe_margin * 2).max(1);
     let max_h = (work.height() - safe_margin * 2).max(1);
-    let w = work.dip_to_px(PREVIEW_W_DIP).clamp(1, max_w);
+    let w = work.dip_to_px(width_dip).clamp(1, max_w);
     let h = work.dip_to_px(PREVIEW_H_DIP).clamp(1, max_h);
 
     let (raw_x, raw_y) = match placement {
@@ -156,6 +224,11 @@ pub fn compute_preview_pill_rect(work: WorkArea, placement: IslandPlacement) -> 
         w,
         h,
     }
+}
+
+/// Compute the compact `244 × 32 DIP` fullscreen preview pill rect inside `work`.
+pub fn compute_preview_pill_rect(work: WorkArea, placement: IslandPlacement) -> PxRect {
+    compute_pill_rect_for_width(work, placement, PREVIEW_W_DIP)
 }
 
 fn clamp_i32(val: i32, lo: i32, hi: i32) -> i32 {
@@ -404,24 +477,38 @@ pub fn render_desktop_dot_bitmap(
     Some(CachedBitmap { hbmp: bmp, w, h })
 }
 
-/// Render the static `244 × 32 DIP` obsidian fullscreen preview pill with crisp antialiased text.
+/// Render the static obsidian preview pill for `summary` with full text opacity.
 pub fn render_preview_pill_bitmap(
     w_px: i32,
     h_px: i32,
     dpi: u32,
     summary: &IslandSummary,
 ) -> Option<CachedBitmap> {
-    let w = w_px.max(64);
-    let h = h_px.max(16);
+    let text = format_preview_line(summary);
+    render_pill_with_text_bitmap(w_px, h_px, dpi, summary.signal, &text, summary.is_clamped, 1.0)
+}
+
+/// Render an obsidian pill bitmap with custom text and optional text alpha fade (`0.0..=1.0`).
+pub fn render_pill_with_text_bitmap(
+    w_px: i32,
+    h_px: i32,
+    dpi: u32,
+    signal: WorkloadSignal,
+    text: &str,
+    highlight_warn: bool,
+    text_alpha: f32,
+) -> Option<CachedBitmap> {
+    let w = w_px.max(12);
+    let h = h_px.max(12);
     let scale = if dpi >= 72 { f32::from(dpi as u16) / 96.0 } else { 1.0 };
     let (bmp, bits) = create_bgra_dib(w, h)?;
     let pixels = unsafe { std::slice::from_raw_parts_mut(bits, (w * h) as usize) };
 
     let radius = h as f32 * 0.5 - 0.5;
-    let core_cx = (14.0 * scale).min(w as f32 * 0.25);
+    let core_cx = (14.0 * scale).min(w as f32 * 0.5);
     let core_cy = h as f32 * 0.5;
     let core_r = (PREVIEW_CORE_DIP as f32 * 0.5) * scale;
-    let (sr, sg, sb) = signal_rgb(summary.signal);
+    let (sr, sg, sb) = signal_rgb(signal);
 
     for y in 0..h {
         for x in 0..w {
@@ -456,8 +543,8 @@ pub fn render_preview_pill_bitmap(
 
     // Render crisp white text into a scratch black DIB (ANTIALIASED_QUALITY, never ClearType),
     // then composite its luminance as alpha over the premultiplied obsidian pill!
-    let text = format_preview_line(summary);
-    if !text.is_empty() {
+    let t_alpha = text_alpha.clamp(0.0, 1.0);
+    if !text.is_empty() && t_alpha > 0.02 && w >= (44.0 * scale).round() as i32 {
         if let Some((txt_bmp, txt_bits)) = create_bgra_dib(w, h) {
             unsafe {
                 let mem_dc: HDC = CreateCompatibleDC(None);
@@ -469,7 +556,7 @@ pub fn render_preview_pill_bitmap(
                     0,
                     0,
                     0,
-                    if summary.is_clamped { FW_SEMIBOLD.0 as i32 } else { FW_MEDIUM.0 as i32 },
+                    if highlight_warn { FW_SEMIBOLD.0 as i32 } else { FW_MEDIUM.0 as i32 },
                     0,
                     0,
                     0,
@@ -493,7 +580,7 @@ pub fn render_preview_pill_bitmap(
                     right: (w - right_pad).max(left_pad + 8),
                     bottom: h,
                 };
-                let mut wtext = to_wide(&text);
+                let mut wtext = to_wide(text);
                 // Drop trailing null before DrawTextW length slice
                 if wtext.last() == Some(&0) {
                     wtext.pop();
@@ -506,8 +593,8 @@ pub fn render_preview_pill_bitmap(
                 );
 
                 let txt_pixels = std::slice::from_raw_parts(txt_bits, (w * h) as usize);
-                // Ink color: Arke warm off-white (#EFEEEC) or muted ochre on clamp
-                let (tr, tg, tb) = if summary.is_clamped {
+                // Ink color: Arke warm off-white (#EFEEEC) or muted ochre on clamp/warn
+                let (tr, tg, tb) = if highlight_warn {
                     (0xE8 as f32, 0xCA as f32, 0x99 as f32)
                 } else {
                     (0xEF as f32, 0xEE as f32, 0xEC as f32)
@@ -517,7 +604,7 @@ pub fn render_preview_pill_bitmap(
                     let tp = txt_pixels[i];
                     let lum = ((tp >> 8) & 0xFF) as f32 / 255.0;
                     if lum > 0.02 {
-                        pixels[i] = blend_over(pixels[i], tr, tg, tb, lum * 0.96);
+                        pixels[i] = blend_over(pixels[i], tr, tg, tb, lum * 0.96 * t_alpha);
                     }
                 }
 
@@ -535,6 +622,17 @@ pub fn render_preview_pill_bitmap(
 
 /// Blit a premultiplied BGRA bitmap into a `WS_EX_LAYERED` window at `(x, y)` without activating.
 pub fn present_layered_bitmap(hwnd: HWND, bmp: &CachedBitmap, x: i32, y: i32) -> bool {
+    present_layered_bitmap_alpha(hwnd, bmp, x, y, 255)
+}
+
+/// Blit a premultiplied BGRA bitmap with a constant window alpha (`0..=255`).
+pub fn present_layered_bitmap_alpha(
+    hwnd: HWND,
+    bmp: &CachedBitmap,
+    x: i32,
+    y: i32,
+    alpha: u8,
+) -> bool {
     unsafe {
         let screen_dc = GetDC(None);
         let mem_dc = CreateCompatibleDC(Some(screen_dc));
@@ -549,7 +647,7 @@ pub fn present_layered_bitmap(hwnd: HWND, bmp: &CachedBitmap, x: i32, y: i32) ->
         let blend = BLENDFUNCTION {
             BlendOp: AC_SRC_OVER as u8,
             BlendFlags: 0,
-            SourceConstantAlpha: 255,
+            SourceConstantAlpha: alpha,
             AlphaFormat: AC_SRC_ALPHA as u8,
         };
 
@@ -570,6 +668,23 @@ pub fn present_layered_bitmap(hwnd: HWND, bmp: &CachedBitmap, x: i32, y: i32) ->
         let _ = DeleteDC(mem_dc);
         let _ = ReleaseDC(None, screen_dc);
         ok
+    }
+}
+
+/// Toggle `WS_EX_TRANSPARENT` on the preview pill HWND.
+/// MUST stay `true` for all fullscreen/hover/gear-shift pills; only temporarily `false`
+/// for interactive desktop-only update reminder toasts.
+pub fn set_preview_click_through(hwnd: HWND, transparent: bool) {
+    unsafe {
+        let cur = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        let next = if transparent {
+            cur | (WS_EX_TRANSPARENT.0 as isize)
+        } else {
+            cur & !(WS_EX_TRANSPARENT.0 as isize)
+        };
+        if next != cur {
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next);
+        }
     }
 }
 
@@ -744,5 +859,46 @@ mod tests {
         // At 192 DPI (2x), 3 DIP = 6 px.
         assert!(within_dwell_travel(POINT { x: 100, y: 100 }, POINT { x: 106, y: 100 }, 192));
         assert!(!within_dwell_travel(POINT { x: 100, y: 100 }, POINT { x: 107, y: 100 }, 192));
+    }
+
+    #[test]
+    fn v35_island_animation_helpers_and_anchor_lock() {
+        assert_eq!(DWELL_MS, 100);
+        assert_eq!(ease_out_cubic(0.0), 0.0);
+        assert_eq!(ease_out_cubic(1.0), 1.0);
+        assert!(ease_out_cubic(0.5) > 0.8); // ease-out moves fast early
+
+        // Reduced motion snaps immediately.
+        assert_eq!(step_island_progress(0.0, 1.0, 16.0, true), 1.0);
+        assert_eq!(step_island_progress(1.0, 0.0, 16.0, true), 0.0);
+
+        // Normal progression reaches target in ~180 ms.
+        let mut p = 0.0;
+        let mut frames = 0;
+        while p < 1.0 && frames < 20 {
+            p = step_island_progress(p, 1.0, 16.0, false);
+            frames += 1;
+        }
+        assert_eq!(p, 1.0);
+        assert!((10..=13).contains(&frames));
+
+        // BottomRight anchor stays pinned at right & bottom edges during morph!
+        let work = WorkArea {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1040,
+            dpi: 96,
+        };
+        let dot = compute_desktop_dot_rect(work, IslandPlacement::BottomRight);
+        let pill = compute_preview_pill_rect(work, IslandPlacement::BottomRight);
+        let mid = interpolate_pill_rect(dot, pill, 0.5);
+        assert_eq!(mid.x + mid.w, dot.x + dot.w);
+        assert_eq!(mid.y + mid.h, dot.y + dot.h);
+        assert!(mid.w > dot.w && mid.w < pill.w);
+
+        // Toast width scales within safe bounds.
+        assert_eq!(estimate_toast_width_dip("R1 → R4"), PREVIEW_W_DIP);
+        assert_eq!(estimate_toast_width_dip(&"x".repeat(100)), 360.0);
     }
 }

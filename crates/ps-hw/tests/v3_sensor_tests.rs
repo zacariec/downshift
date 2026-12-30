@@ -1,11 +1,14 @@
 use ps_core::{FpsQuality, HardwareBackend, SignalQuality};
-use ps_hw::cpu_proc::{compute_idle_secs_from_ticks, is_rect_fullscreen_candidate};
+use ps_hw::cpu_proc::{
+    compute_idle_secs_from_ticks, is_background_ai_process_name, is_rect_fullscreen_candidate,
+};
 use ps_hw::etw_fps::{
     compute_fps_metrics_from_events, AlignedTraceProperties, EtwLossTracker, RawDxgiEvent,
     DXGI_EVENT_PRESENT_MPO_START, DXGI_EVENT_PRESENT_START, DXGI_EVENT_RESIZE_BUFFERS_START,
 };
 use ps_hw::pdh_gpu::{
-    aggregate_engine_samples, parse_gpu_engine_instance, GpuEngineType,
+    aggregate_engine_samples, aggregate_vram_samples, parse_gpu_engine_instance,
+    parse_gpu_proc_mem_instance, GpuEngineType,
 };
 use ps_hw::WindowsHardware;
 
@@ -390,4 +393,59 @@ fn etw_alt_tab_swap_chain_switch_prefers_fresh_active_chain() {
     assert_eq!(metrics.quality, FpsQuality::Warming);
     assert_eq!(metrics.interval_count, 119);
     assert!((metrics.median_fps.unwrap() - 240.0).abs() < 2.0);
+}
+
+#[test]
+fn v35_pdh_amd_compute_engines_proc_vram_and_ai_process_names() {
+    for raw in [
+        "High Priority Compute",
+        "HighPriorityCompute",
+        "HIP",
+        "ROCm",
+        "DirectML",
+        "NPU",
+        "Compute_0",
+        "Cuda",
+    ] {
+        assert_eq!(
+            GpuEngineType::from_raw(raw),
+            GpuEngineType::Compute,
+            "Expected Compute classification for {raw}"
+        );
+    }
+
+    assert_eq!(
+        parse_gpu_proc_mem_instance("pid_4242_luid_0x00000000_0x00012ABC_phys_0"),
+        Some(4242)
+    );
+    assert_eq!(parse_gpu_proc_mem_instance("bad_instance"), None);
+
+    let mib = 1024.0 * 1024.0;
+    let vram = aggregate_vram_samples(&[
+        (100, 1024.0 * mib),
+        (100, 512.0 * mib),
+        (200, 2048.0 * mib),
+        (0, 999.0 * mib),
+        (300, -5.0),
+    ]);
+    assert_eq!(vram.get(&100), Some(&1536));
+    assert_eq!(vram.get(&200), Some(&2048));
+    assert!(!vram.contains_key(&0));
+    assert!(!vram.contains_key(&300));
+
+    for name in [
+        "ollama.exe",
+        "OLLAMA_LLAMA_SERVER.EXE",
+        "llama-server.exe",
+        "LM Studio.exe",
+        "comfyui.exe",
+        "amuse.exe",
+        "lemonade-server.exe",
+        "vmmemwsl.exe",
+        "vllm.exe",
+    ] {
+        assert!(is_background_ai_process_name(name), "Expected AI match for {name}");
+    }
+    assert!(!is_background_ai_process_name("cs2.exe"));
+    assert!(!is_background_ai_process_name("notepad.exe"));
 }

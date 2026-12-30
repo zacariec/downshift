@@ -24,6 +24,18 @@ struct NvmlUtilization {
 }
 
 #[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct NvmlProcessInfoV2 {
+    pid: c_uint,
+    used_gpu_memory: u64,
+    gpu_instance_id: c_uint,
+    compute_instance_id: c_uint,
+}
+
+const NVML_ERROR_INSUFFICIENT_SIZE: c_int = 7;
+const NVML_VALUE_NOT_AVAILABLE: u64 = u64::MAX;
+
+#[repr(C)]
 #[derive(Clone, Copy)]
 struct NvmlPciInfo {
     bus_id_legacy: [c_char; 16],
@@ -62,6 +74,7 @@ type FnGetClock = unsafe extern "C" fn(*mut c_void, c_uint, *mut c_uint) -> c_in
 type FnGetMem = unsafe extern "C" fn(*mut c_void, *mut NvmlMemory) -> c_int;
 type FnGetUtil = unsafe extern "C" fn(*mut c_void, *mut NvmlUtilization) -> c_int;
 type FnGetPci = unsafe extern "C" fn(*mut c_void, *mut NvmlPciInfo) -> c_int;
+type FnGetComputeProcs = unsafe extern "C" fn(*mut c_void, *mut c_uint, *mut NvmlProcessInfoV2) -> c_int;
 type FnSetU32 = unsafe extern "C" fn(*mut c_void, c_uint) -> c_int;
 type FnSetLockedClocks = unsafe extern "C" fn(*mut c_void, c_uint, c_uint) -> c_int;
 type FnResetLockedClocks = unsafe extern "C" fn(*mut c_void) -> c_int;
@@ -84,6 +97,7 @@ struct NvmlFns {
     get_util: Option<FnGetUtil>,
     get_pstate: Option<FnGetU32>,
     get_pci_info: Option<FnGetPci>,
+    get_compute_procs: Option<FnGetComputeProcs>,
     set_limit: Option<FnSetU32>,
     set_locked_clocks: Option<FnSetLockedClocks>,
     reset_locked_clocks: Option<FnResetLockedClocks>,
@@ -104,6 +118,10 @@ pub struct NvmlV3Sample {
     pub clock_mhz: Option<u32>,
     pub pstate: Option<u8>,
     pub gpu_util_pct: Option<f64>,
+    pub mem_util_pct: Option<f64>,
+    pub compute_procs: Option<u32>,
+    pub compute_vram_mb: Option<u64>,
+    pub compute_pids: Vec<u32>,
     pub vram_used_mb: Option<u64>,
     pub vram_total_mb: Option<u64>,
     pub nvml_quality: SignalQuality,
@@ -248,6 +266,13 @@ impl NvmlReader {
                     get_pci_info: lib
                         .get::<FnGetPci>(b"nvmlDeviceGetPciInfo_v3\0")
                         .or_else(|_| lib.get::<FnGetPci>(b"nvmlDeviceGetPciInfo_v2\0"))
+                        .ok()
+                        .map(|s| *s),
+                    get_compute_procs: lib
+                        .get::<FnGetComputeProcs>(b"nvmlDeviceGetComputeRunningProcesses_v3\0")
+                        .or_else(|_| {
+                            lib.get::<FnGetComputeProcs>(b"nvmlDeviceGetComputeRunningProcesses_v2\0")
+                        })
                         .ok()
                         .map(|s| *s),
                     set_limit: lib
@@ -541,6 +566,36 @@ impl NvmlReader {
             let mut util = NvmlUtilization::default();
             if unsafe { get_util(*dev, &mut util) } == 0 {
                 s.gpu_util_pct = Some(f64::from(util.gpu.min(100)));
+                s.mem_util_pct = Some(f64::from(util.memory.min(100)));
+                any_ok = true;
+            }
+        }
+
+        if let Some(get_procs) = fns.get_compute_procs {
+            let mut buf = vec![NvmlProcessInfoV2::default(); 32];
+            let mut count = buf.len() as c_uint;
+            let mut rc = unsafe { get_procs(*dev, &mut count, buf.as_mut_ptr()) };
+            if rc == NVML_ERROR_INSUFFICIENT_SIZE && count > 0 {
+                let needed = (count as usize).min(256);
+                buf.resize(needed, NvmlProcessInfoV2::default());
+                count = needed as c_uint;
+                rc = unsafe { get_procs(*dev, &mut count, buf.as_mut_ptr()) };
+            }
+            if rc == 0 {
+                let n = (count as usize).min(buf.len());
+                let mut total_bytes = 0u64;
+                let mut pids = Vec::with_capacity(n);
+                for info in &buf[..n] {
+                    if info.pid != 0 {
+                        pids.push(info.pid);
+                    }
+                    if info.used_gpu_memory != NVML_VALUE_NOT_AVAILABLE {
+                        total_bytes = total_bytes.saturating_add(info.used_gpu_memory);
+                    }
+                }
+                s.compute_procs = Some(n as u32);
+                s.compute_vram_mb = Some(total_bytes / (1024 * 1024));
+                s.compute_pids = pids;
                 any_ok = true;
             }
         }

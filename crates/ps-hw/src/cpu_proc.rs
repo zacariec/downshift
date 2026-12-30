@@ -502,3 +502,57 @@ pub fn snapshot_processes() -> ProcessSnapshot {
         running_exes,
     }
 }
+
+pub const AI_PROCESS_NAMES: &[&str] = &[
+    "ollama.exe",
+    "ollama_llama_server.exe",
+    "llama-server.exe",
+    "llama-cli.exe",
+    "lm studio.exe",
+    "comfyui.exe",
+    "koboldcpp.exe",
+    "text-generation-webui.exe",
+    "vmmemwsl.exe",
+    "vmmem.exe",
+    "python.exe",
+    "python3.exe",
+    "amuse.exe",
+    "lemonade-server.exe",
+    "whisper.exe",
+    "mlc_llm.exe",
+    "vllm.exe",
+];
+
+pub fn is_background_ai_process_name(exe: &str) -> bool {
+    let lower = exe.to_ascii_lowercase();
+    AI_PROCESS_NAMES.iter().any(|&name| name == lower)
+}
+
+/// Scan running processes via Toolhelp32 for known local AI / inference engines.
+/// Returns `(pid, exe_name)` pairs without touching process memory (anti-cheat safe).
+pub fn scan_background_ai_processes() -> Vec<(u32, String)> {
+    let mut found = Vec::new();
+    unsafe {
+        if let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) {
+            if snap != INVALID_HANDLE_VALUE {
+                let mut entry = PROCESSENTRY32W {
+                    dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+                    ..Default::default()
+                };
+                if Process32FirstW(snap, &mut entry).is_ok() {
+                    loop {
+                        let name = wide_to_string(&entry.szExeFile);
+                        if entry.th32ProcessID != 0 && is_background_ai_process_name(&name) {
+                            found.push((entry.th32ProcessID, name));
+                        }
+                        if Process32NextW(snap, &mut entry).is_err() {
+                            break;
+                        }
+                    }
+                }
+                let _ = CloseHandle(snap);
+            }
+        }
+    }
+    found
+}

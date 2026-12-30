@@ -1,4 +1,4 @@
-// Downshift v3.4 — Native Dashboard Window (940 × 700 DIP outer frame + opaque paper sheet)
+// Downshift v3.5 — Native Dashboard Window (940 × 700 DIP outer glass frame + translucent paper sheet)
 // Responsive: 190px left nav rail when width >= 640px; top nav bar when width < 640px.
 
 import { ArkeTheme } from "theme.slint";
@@ -27,22 +27,32 @@ component NavItem inherits Rectangle {
     animate background { duration: ArkeTheme.dur-fast; easing: cubic-bezier(0.2, 0, 0, 1); }
 
     // Active accent bar (left vertical in rail mode, bottom horizontal in compact mode)
-    if root.active && !root.horizontal: Rectangle {
+    if !root.horizontal: Rectangle {
         x: 0px;
-        y: (parent.height - 17px) / 2;
+        y: (parent.height - (root.active ? 17px : 6px)) / 2;
         width: 3px;
-        height: 17px;
+        height: root.active ? 17px : 6px;
         border-radius: 2px;
         background: ArkeTheme.accent;
+        opacity: root.active ? 1.0 : 0.0;
+
+        animate opacity { duration: ArkeTheme.dur-page; easing: cubic-bezier(0.2, 0, 0, 1); }
+        animate height { duration: ArkeTheme.dur-thumb; easing: cubic-bezier(0.28, 0.84, 0.12, 1); }
+        animate y { duration: ArkeTheme.dur-thumb; easing: cubic-bezier(0.28, 0.84, 0.12, 1); }
     }
 
-    if root.active && root.horizontal: Rectangle {
-        x: (parent.width - 22px) / 2;
+    if root.horizontal: Rectangle {
+        x: (parent.width - (root.active ? 22px : 8px)) / 2;
         y: parent.height - 2px;
-        width: 22px;
+        width: root.active ? 22px : 8px;
         height: 2px;
         border-radius: 1px;
         background: ArkeTheme.accent;
+        opacity: root.active ? 1.0 : 0.0;
+
+        animate opacity { duration: ArkeTheme.dur-page; easing: cubic-bezier(0.2, 0, 0, 1); }
+        animate width { duration: ArkeTheme.dur-thumb; easing: cubic-bezier(0.28, 0.84, 0.12, 1); }
+        animate x { duration: ArkeTheme.dur-thumb; easing: cubic-bezier(0.28, 0.84, 0.12, 1); }
     }
 
     HorizontalLayout {
@@ -72,6 +82,8 @@ component NavItem inherits Rectangle {
             color: (root.active || ta.has-hover) ? ArkeTheme.ink : ArkeTheme.sub;
             vertical-alignment: center;
             overflow: elide;
+
+            animate color { duration: ArkeTheme.dur-fast; easing: cubic-bezier(0.2, 0, 0, 1); }
         }
     }
 
@@ -230,6 +242,7 @@ export component DashboardWindow inherits Window {
     in property <string> island-behavior: "hover";
     in property <string> island-placement: "bottomRight";
     in property <bool> living-presence: true;
+    in property <bool> gear-shift-toast: true;
 
     // Settings — Hotkey recorder
     in property <bool> hotkey-enabled: false;
@@ -255,7 +268,7 @@ export component DashboardWindow inherits Window {
     in property <bool> show-restore-stock-btn: false;
 
     // Settings — About & Updates
-    in property <string> about-version-label: "Downshift v3.4.0";
+    in property <string> about-version-label: "Downshift v3.5.0";
     in property <string> about-repo-label: "zacariec/downshift";
     in property <string> about-repo-url: "https://github.com/zacariec/downshift";
     in property <string> update-status: "idle";
@@ -263,6 +276,9 @@ export component DashboardWindow inherits Window {
     in property <bool> update-status-warn: false;
     in property <bool> update-busy: false;
     in property <bool> update-available: false;
+    in property <bool> update-ignored: false;
+    in property <string> latest-update-version: "";
+    in property <string> update-remind-hours: "4";
     in property <string> release-url: "";
     in property <bool> auto-check-updates: true;
 
@@ -302,6 +318,7 @@ export component DashboardWindow inherits Window {
     callback island-behavior-changed(string);
     callback island-placement-changed(string);
     callback living-presence-toggled(bool);
+    callback gear-shift-toast-toggled(bool);
     callback hotkey-toggled(bool);
     callback hotkey-start-recording();
     callback hotkey-cancel-recording();
@@ -325,6 +342,8 @@ export component DashboardWindow inherits Window {
     callback open-external-url(string);
     callback check-for-updates();
     callback install-update();
+    callback ignore-update(string);
+    callback update-remind-hours-changed(string);
     callback auto-check-updates-toggled(bool);
 
     // Callbacks — Advanced
@@ -492,7 +511,7 @@ export component DashboardWindow inherits Window {
                     }
                 }
 
-                // Opaque Arke paper sheet (single solid surface — never glass-on-glass)
+                // Translucent Arke paper sheet (lets Win11 Mica/Acrylic blur breathe softly through)
                 paper := Rectangle {
                     horizontal-stretch: 1;
                     border-radius: ArkeTheme.r-paper;
@@ -514,13 +533,19 @@ export component DashboardWindow inherits Window {
                         // PAGE 1: NOW
                         // =====================================================
                         now-col := VerticalLayout {
-                            visible: root.active-page == "now";
+                            x: 0px;
+                            y: root.active-page == "now" ? 0px : 6px;
+                            opacity: root.active-page == "now" ? 1.0 : 0.0;
+                            visible: self.opacity > 0.01;
                             width: parent.width;
                             padding-left: root.is-narrow ? 16px : 34px;
                             padding-right: root.is-narrow ? 16px : 34px;
                             padding-top: root.is-narrow ? 16px : 24px;
                             padding-bottom: 32px;
                             spacing: 0px;
+
+                            animate opacity { duration: ArkeTheme.dur-page; easing: cubic-bezier(0.2, 0, 0, 1); }
+                            animate y { duration: ArkeTheme.dur-page; easing: cubic-bezier(0.2, 0, 0, 1); }
 
                             // Workload header
                             HorizontalLayout {
@@ -581,9 +606,22 @@ export component DashboardWindow inherits Window {
                                 warn: root.notice-warn;
                             }
 
-                            if root.notice-text == "" && root.update-notice-text != "": NoticeLine {
-                                text: root.update-notice-text;
-                                warn: false;
+                            if root.notice-text == "" && root.update-notice-text != "": HorizontalLayout {
+                                spacing: 8px;
+                                alignment: start;
+
+                                NoticeLine {
+                                    horizontal-stretch: 1;
+                                    text: root.update-notice-text;
+                                    warn: false;
+                                }
+
+                                if root.latest-update-version != "" && !root.update-ignored: ArkeButton {
+                                    y: 4px;
+                                    text: "Ignore";
+                                    quiet: true;
+                                    clicked => { root.ignore-update(root.latest-update-version); }
+                                }
                             }
 
                             Rectangle { height: root.is-dry-run ? 8px : 0px; }
@@ -750,13 +788,19 @@ export component DashboardWindow inherits Window {
                         // PAGE 2: RULES
                         // =====================================================
                         rules-col := VerticalLayout {
-                            visible: root.active-page == "rules";
+                            x: 0px;
+                            y: root.active-page == "rules" ? 0px : 6px;
+                            opacity: root.active-page == "rules" ? 1.0 : 0.0;
+                            visible: self.opacity > 0.01;
                             width: parent.width;
                             padding-left: root.is-narrow ? 16px : 34px;
                             padding-right: root.is-narrow ? 16px : 34px;
                             padding-top: root.is-narrow ? 16px : 24px;
                             padding-bottom: 32px;
                             spacing: 0px;
+
+                            animate opacity { duration: ArkeTheme.dur-page; easing: cubic-bezier(0.2, 0, 0, 1); }
+                            animate y { duration: ArkeTheme.dur-page; easing: cubic-bezier(0.2, 0, 0, 1); }
 
                             Text {
                                 text: "Rules";
@@ -878,13 +922,19 @@ export component DashboardWindow inherits Window {
                         // PAGE 3: SETTINGS (+ collapsible Advanced)
                         // =====================================================
                         settings-col := VerticalLayout {
-                            visible: root.active-page == "settings";
+                            x: 0px;
+                            y: root.active-page == "settings" ? 0px : 6px;
+                            opacity: root.active-page == "settings" ? 1.0 : 0.0;
+                            visible: self.opacity > 0.01;
                             width: parent.width;
                             padding-left: root.is-narrow ? 16px : 34px;
                             padding-right: root.is-narrow ? 16px : 34px;
                             padding-top: root.is-narrow ? 16px : 24px;
                             padding-bottom: 32px;
                             spacing: 0px;
+
+                            animate opacity { duration: ArkeTheme.dur-page; easing: cubic-bezier(0.2, 0, 0, 1); }
+                            animate y { duration: ArkeTheme.dur-page; easing: cubic-bezier(0.2, 0, 0, 1); }
 
                             Text {
                                 text: "Settings";
@@ -918,6 +968,7 @@ export component DashboardWindow inherits Window {
                                     values: ["hover", "click", "off"];
                                     current-value: root.island-behavior;
                                     compact: root.is-narrow;
+                                    slot-pref-w: root.is-narrow ? 104px : 128px;
                                     selected(val) => { root.island-behavior-changed(val); }
                                 }
                             }
@@ -931,7 +982,19 @@ export component DashboardWindow inherits Window {
                                     options: ["Bottom-right", "Top-center"];
                                     values: ["bottomRight", "topCenter"];
                                     current-value: root.island-placement;
+                                    slot-pref-w: 98px;
                                     selected(val) => { root.island-placement-changed(val); }
+                                }
+                            }
+
+                            HairlineRow {
+                                label: "Show gear shifts on island";
+                                sub-label: "Brief toast on rung changes, including fullscreen games.";
+
+                                ArkeSwitch {
+                                    y: (parent.height - self.height) / 2;
+                                    checked: root.gear-shift-toast;
+                                    toggled(v) => { root.gear-shift-toast-toggled(v); }
                                 }
                             }
 
@@ -1064,6 +1127,7 @@ export component DashboardWindow inherits Window {
                                     values: ["cool72", "balanced76", "high80"];
                                     current-value: root.thermal-preset;
                                     compact: root.is-narrow;
+                                    slot-pref-w: root.is-narrow ? 88px : 102px;
                                     selected(val) => { root.thermal-preset-changed(val); }
                                 }
                             }
@@ -1139,6 +1203,13 @@ export component DashboardWindow inherits Window {
                                     clicked => { root.open-external-url(root.release-url); }
                                 }
 
+                                if root.update-available && !root.update-ignored && root.latest-update-version != "": ArkeButton {
+                                    y: (parent.height - self.height) / 2;
+                                    text: "Ignore this version";
+                                    quiet: true;
+                                    clicked => { root.ignore-update(root.latest-update-version); }
+                                }
+
                                 if root.update-available: ArkeButton {
                                     y: (parent.height - self.height) / 2;
                                     text: "Update & restart";
@@ -1150,6 +1221,22 @@ export component DashboardWindow inherits Window {
                                     text: "Check for updates";
                                     enabled: !root.update-busy;
                                     clicked => { root.check-for-updates(); }
+                                }
+                            }
+
+                            HairlineRow {
+                                label: "Update reminder";
+                                sub-label: "Desktop-only island reminder when a new release is ready.";
+                                stack: root.is-narrow;
+
+                                SegmentedControl {
+                                    y: (parent.height - self.height) / 2;
+                                    options: ["Off", "2h", "4h", "12h", "24h"];
+                                    values: ["0", "2", "4", "12", "24"];
+                                    current-value: root.update-remind-hours;
+                                    compact: root.is-narrow;
+                                    slot-pref-w: root.is-narrow ? 44px : 52px;
+                                    selected(val) => { root.update-remind-hours-changed(val); }
                                 }
                             }
 

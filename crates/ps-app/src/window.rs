@@ -48,8 +48,9 @@ use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetCursorPos, GetWindowLongPtrW, SetWindowLongPtrW, GWL_EXSTYLE, SW_SHOWNORMAL,
-    WS_EX_TOOLWINDOW,
+    GetCursorPos, GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, GWL_STYLE,
+    SWP_FRAMECHANGED, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_SHOWNORMAL, WS_CAPTION,
+    WS_EX_TOOLWINDOW, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_SYSMENU, WS_THICKFRAME,
 };
 
 const DWMSBT_NONE: u32 = 1; // Solid
@@ -112,6 +113,27 @@ fn hwnd_from_winit(win: &slint::winit_030::winit::window::Window) -> Option<HWND
     }
 }
 
+fn strip_native_caption_style(hwnd: HWND) {
+    unsafe {
+        let cur = GetWindowLongPtrW(hwnd, GWL_STYLE);
+        let remove = (WS_CAPTION.0 | WS_SYSMENU.0) as isize;
+        let keep = (WS_THICKFRAME.0 | WS_MINIMIZEBOX.0 | WS_MAXIMIZEBOX.0) as isize;
+        let next = (cur & !remove) | keep;
+        if next != cur {
+            SetWindowLongPtrW(hwnd, GWL_STYLE, next);
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED,
+            );
+        }
+    }
+}
+
 fn apply_dwm_surface(hwnd: HWND, glass: GlassMaterial, dark: bool) {
     let backdrop_type = backdrop_for_glass(glass);
     unsafe {
@@ -135,11 +157,20 @@ fn apply_dwm_surface(hwnd: HWND, glass: GlassMaterial, dark: bool) {
             &backdrop_type as *const _ as *const _,
             std::mem::size_of::<u32>() as u32,
         );
-        let margins = MARGINS {
-            cxLeftWidth: -1,
-            cxRightWidth: -1,
-            cyTopHeight: -1,
-            cyBottomHeight: -1,
+        let margins = if glass == GlassMaterial::Solid {
+            MARGINS {
+                cxLeftWidth: 0,
+                cxRightWidth: 0,
+                cyTopHeight: 0,
+                cyBottomHeight: 0,
+            }
+        } else {
+            MARGINS {
+                cxLeftWidth: -1,
+                cxRightWidth: -1,
+                cyTopHeight: -1,
+                cyBottomHeight: -1,
+            }
         };
         let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
     }
@@ -259,6 +290,7 @@ impl HostState {
         });
         let _ = self.dash.window().with_winit_window(|win| {
             if let Some(hwnd) = hwnd_from_winit(win) {
+                strip_native_caption_style(hwnd);
                 apply_dwm_surface(hwnd, glass, dark);
             }
         });
@@ -628,9 +660,13 @@ impl HostState {
                         behavior: IslandBehavior::Off
                     }
                 );
+                let is_ignore_update = matches!(other, V3UiCommand::IgnoreUpdate { .. });
                 let (theme_changed, island_changed) = self.runtime.handle_command(other);
                 if is_island_off {
                     self.shell.clear_hotkey();
+                }
+                if is_ignore_update {
+                    self.shell.hide_preview();
                 }
                 if theme_changed {
                     self.sync_dwm();
@@ -742,6 +778,10 @@ impl HostState {
                 if self.tray_visible.get() {
                     self.hide_tray();
                 }
+            }
+            ShellEvent::IgnoreUpdate(version) => {
+                let _ = self.runtime.handle_command(V3UiCommand::IgnoreUpdate { version });
+                self.sync_ui(false, false);
             }
         }
     }
@@ -858,7 +898,7 @@ pub fn run_app(read_only: bool, smoke: bool, start_open: bool, start_dashboard: 
         let mode_ok = snap.mode == "observeOnly" && snap.rung.is_dry_run && snap.settings.dry_run;
 
         println!(
-            "v3.4 smoke: tray={tray_ok}, slint_tray={slint_tray_ok}, slint_dashboard={slint_dash_ok}, dot_bmp={dot_ok}, pill_bmp={pill_ok}, hotkey_default_off={hotkey_off_ok}, observe_only={mode_ok}"
+            "v3.5 smoke: tray={tray_ok}, slint_tray={slint_tray_ok}, slint_dashboard={slint_dash_ok}, dot_bmp={dot_ok}, pill_bmp={pill_ok}, hotkey_default_off={hotkey_off_ok}, observe_only={mode_ok}"
         );
         println!(
             "GPU={} ({}) | NVML={} | PDH={} | ETW={} | Displays={} | Workload={} | Rung=R{}",
@@ -920,6 +960,12 @@ pub fn run_app(read_only: bool, smoke: bool, start_open: bool, start_dashboard: 
 
     if let Ok(mut guard) = shell_slot.lock() {
         *guard = Some(shell.clone());
+    }
+    {
+        let shell_for_toast = shell.clone();
+        runtime.set_toast_handler(Arc::new(move |payload| {
+            shell_for_toast.show_toast(payload);
+        }));
     }
 
     let models = SlintModels::new(&tray, &dash);

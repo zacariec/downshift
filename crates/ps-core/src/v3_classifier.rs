@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 const GAME_ENTER_MS: u64 = 1_000;
 const GAME_FOCUS_GRACE_MS: u64 = 8_000;
-const AI_ENTER_MS: u64 = 2_000;
+const AI_ENTER_MS: u64 = 1_000;
 const AI_EXIT_HOLD_MS: u64 = 15_000;
 const MEDIA_ENTER_MS: u64 = 3_000;
 const MEDIA_EXIT_HOLD_MS: u64 = 10_000;
@@ -49,8 +49,15 @@ const AI_PROCESS_HINTS: &[&str] = &[
     "comfyui.exe",
     "koboldcpp.exe",
     "text-generation-webui.exe",
+    "vmmemwsl.exe",
+    "vmmem.exe",
     "python.exe",
     "python3.exe",
+    "amuse.exe",
+    "lemonade-server.exe",
+    "whisper.exe",
+    "mlc_llm.exe",
+    "vllm.exe",
 ];
 
 pub fn is_media_or_desktop_excluded(exe: &str) -> bool {
@@ -178,11 +185,34 @@ impl WorkloadClassifier {
             && has_game_load
             && game_context;
 
-        let ai_hint_evidence = !fg_exe.is_empty()
+        let gpu_mem_util = obs.gpu_mem_util_pct.unwrap_or(0.0);
+        let nvml_compute_procs = obs.nvml_compute_procs.unwrap_or(0);
+        let nvml_compute_vram = obs.nvml_compute_vram_mb.unwrap_or(0);
+        let bg_ai_vram = obs.bg_ai_vram_mb.unwrap_or(0);
+        let bg_ai_compute = obs.bg_ai_compute_pct.unwrap_or(0.0);
+        let bg_ai_3d = obs.bg_ai_3d_pct.unwrap_or(0.0);
+
+        // (a) NVIDIA NVML compute active (catches unfocused Ollama, llama.cpp, ComfyUI, PyTorch, WSL2 CUDA)
+        let nvml_bg_ai = nvml_compute_procs > 0
+            && nvml_compute_vram >= 512
+            && (gpu_util >= 15.0 || gpu_mem_util >= 20.0);
+
+        // (b) Universal AMD/NVIDIA/Intel background AI process active via WDDM PDH + Toolhelp32
+        let universal_bg_ai = obs.bg_ai_process.is_some()
+            && (bg_ai_compute >= 12.0
+                || bg_ai_3d >= 15.0
+                || (bg_ai_vram >= 1024 && (gpu_util >= 15.0 || total_compute >= 12.0)));
+
+        // (c) Universal compute engine active
+        let compute_engine_ai = total_compute >= 15.0 || fg_compute >= 15.0;
+
+        // Foreground AI hint (idle loaded model sitting in VRAM stays cool on Desktop R1!)
+        let fg_ai_hint = !fg_exe.is_empty()
             && is_known_ai_hint(fg_exe)
             && fg_vram >= 2048
             && gpu_util >= 15.0;
-        let ai_evidence = fg_compute >= 15.0 || total_compute >= 15.0 || ai_hint_evidence;
+
+        let ai_evidence = nvml_bg_ai || universal_bg_ai || compute_engine_ai || fg_ai_hint;
 
         let media_evidence = vid_dec >= 15.0 || vid_enc >= 15.0;
 
@@ -480,13 +510,49 @@ impl WorkloadClassifier {
             }
             WorkloadKind::LocalAi => {
                 self.state.signal = WorkloadSignal::Compute;
-                self.state.label = "Local AI".into();
-                self.state.reason = format!(
-                    "Compute {:.0}% active.",
-                    obs.total_compute_pct
-                        .or(obs.fg_compute_pct)
-                        .unwrap_or(0.0)
-                );
+                let fg_exe = obs.foreground.exe.as_deref().unwrap_or("");
+                let fg_is_ai = !fg_exe.is_empty() && is_known_ai_hint(fg_exe);
+                let fg_compute = obs.fg_compute_pct.unwrap_or(0.0);
+                let total_compute = obs.total_compute_pct.unwrap_or(fg_compute);
+                let gpu_util = obs.gpu_util_pct.unwrap_or(0.0);
+                let mem_util = obs.gpu_mem_util_pct.unwrap_or(0.0);
+                let nvml_procs = obs.nvml_compute_procs.unwrap_or(0);
+                let bg_proc = obs.bg_ai_process.as_deref().filter(|s| !s.is_empty());
+
+                if fg_is_ai {
+                    self.state.label = "Local AI".into();
+                } else if let Some(proc_name) = bg_proc {
+                    self.state.label = format!("Local AI · {proc_name}");
+                } else if nvml_procs > 0 || (total_compute >= 15.0 && fg_compute < 15.0) {
+                    self.state.label = "Local AI (Background)".into();
+                } else {
+                    self.state.label = "Local AI".into();
+                }
+
+                let mut parts: Vec<String> = Vec::new();
+                if let Some(proc_name) = bg_proc.filter(|_| !fg_is_ai) {
+                    parts.push(format!("bg {proc_name}"));
+                }
+                if total_compute >= 1.0 {
+                    parts.push(format!("compute {total_compute:.0}%"));
+                } else if obs.bg_ai_3d_pct.unwrap_or(0.0) >= 1.0 {
+                    parts.push(format!("3D {:.0}%", obs.bg_ai_3d_pct.unwrap_or(0.0)));
+                }
+                if gpu_util >= 1.0 {
+                    parts.push(format!("GPU {gpu_util:.0}%"));
+                }
+                if mem_util >= 1.0 {
+                    parts.push(format!("mem {mem_util:.0}%"));
+                }
+                let vram_mb = obs.bg_ai_vram_mb.or(obs.nvml_compute_vram_mb).unwrap_or(0);
+                if vram_mb >= 512 {
+                    parts.push(format!("{:.1} GB VRAM", vram_mb as f64 / 1024.0));
+                }
+                self.state.reason = if parts.is_empty() {
+                    "Local AI workload active.".into()
+                } else {
+                    format!("{} active.", parts.join(" · "))
+                };
             }
             WorkloadKind::Game => {
                 self.state.signal = if self.state.in_focus_grace {

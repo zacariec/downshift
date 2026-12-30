@@ -1,4 +1,4 @@
-//! Slint bridge for Downshift v3.4.
+//! Slint bridge for Downshift v3.5.
 //!
 //! Maps `V3UiSnapshot` directly into Slint properties & `VecModel`s (zero JSON parsing),
 //! validates hotkey chords in pure Rust, and routes Slint callbacks to `V3UiCommand`.
@@ -931,15 +931,27 @@ pub fn sync_dashboard(
         dash.set_notice_warn(false);
     }
 
-    let update_notice = if snap.notice.is_none() && snap.about.update_status == "available" {
-        snap.about
-            .latest_version
-            .as_ref()
-            .map(|v| format!("Update v{v} available in Settings → About."))
-            .unwrap_or_default()
-    } else {
-        String::new()
-    };
+    let update_ignored = snap
+        .about
+        .latest_version
+        .as_deref()
+        .zip(snap.about.ignored_version.as_deref())
+        .map(|(latest, ignored)| {
+            latest.trim_start_matches(['v', 'V']).eq_ignore_ascii_case(
+                ignored.trim_start_matches(['v', 'V']),
+            )
+        })
+        .unwrap_or(false);
+    let update_notice =
+        if snap.notice.is_none() && snap.about.update_status == "available" && !update_ignored {
+            snap.about
+                .latest_version
+                .as_ref()
+                .map(|v| format!("Update v{v} available in Settings → About."))
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
     dash.set_update_notice_text(SharedString::from(update_notice));
 
     dash.set_control_mode(SharedString::from(match snap.rung.control_mode {
@@ -1003,6 +1015,7 @@ pub fn sync_dashboard(
         snap.settings.island_placement,
     )));
     dash.set_living_presence(snap.settings.living_presence);
+    dash.set_gear_shift_toast(snap.settings.gear_shift_toast);
     sync_hotkey_ui(dash, snap, rec);
 
     // Settings — Appearance
@@ -1048,10 +1061,21 @@ pub fn sync_dashboard(
     dash.set_about_repo_url(SharedString::from(&snap.about.repo_url));
     let (upd_text, upd_warn, upd_busy) = update_status_summary(&snap.about);
     dash.set_update_status(SharedString::from(&snap.about.update_status));
-    dash.set_update_status_text(SharedString::from(upd_text));
+    dash.set_update_status_text(SharedString::from(if update_ignored && snap.about.update_status == "available" {
+        format!("{upd_text} · Ignored")
+    } else {
+        upd_text
+    }));
     dash.set_update_status_warn(upd_warn);
     dash.set_update_busy(upd_busy);
     dash.set_update_available(snap.about.update_status == "available");
+    dash.set_update_ignored(update_ignored);
+    dash.set_latest_update_version(SharedString::from(
+        snap.about.latest_version.as_deref().unwrap_or(""),
+    ));
+    dash.set_update_remind_hours(SharedString::from(
+        snap.settings.update_remind_hours.to_string(),
+    ));
     dash.set_release_url(SharedString::from(
         snap.about.release_url.as_deref().unwrap_or(""),
     ));
@@ -1344,6 +1368,12 @@ pub fn wire_callbacks(
         });
     }
     {
+        let d = dispatch.clone();
+        dash.on_gear_shift_toast_toggled(move |enabled| {
+            d(V3UiCommand::SetGearShiftToast { enabled });
+        });
+    }
+    {
         let hk = on_hotkey_action.clone();
         dash.on_hotkey_toggled(move |enabled| hk(HotkeyAction::Toggle(enabled)));
     }
@@ -1462,6 +1492,24 @@ pub fn wire_callbacks(
     {
         let d = dispatch.clone();
         dash.on_install_update(move || d(V3UiCommand::InstallUpdate));
+    }
+    {
+        let d = dispatch.clone();
+        dash.on_ignore_update(move |version| {
+            d(V3UiCommand::IgnoreUpdate {
+                version: version.to_string(),
+            });
+        });
+    }
+    {
+        let d = dispatch.clone();
+        dash.on_update_remind_hours_changed(move |val| {
+            if let Ok(hours) = val.parse::<u32>() {
+                if matches!(hours, 0 | 2 | 4 | 12 | 24) {
+                    d(V3UiCommand::SetUpdateRemindHours { hours });
+                }
+            }
+        });
     }
     {
         let d = dispatch.clone();
@@ -1618,28 +1666,29 @@ mod tests {
     #[test]
     fn update_status_summary_handles_states() {
         let mut about = UiAbout {
-            version: "3.4.0".into(),
+            version: "3.5.0".into(),
             build_sha: "local".into(),
             repo: "zacariec/downshift".into(),
             repo_url: "https://github.com/zacariec/downshift".into(),
             update_status: "available".into(),
-            latest_version: Some("3.5.0".into()),
+            latest_version: Some("3.6.0".into()),
             release_notes: None,
             release_url: None,
             download_progress: None,
             error: None,
             last_checked: Some("12:34".into()),
             auto_check_updates: true,
+            ignored_version: None,
         };
         let (text, warn, busy) = update_status_summary(&about);
-        assert_eq!(text, "Update available · v3.5.0 · Checked 12:34");
+        assert_eq!(text, "Update available · v3.6.0 · Checked 12:34");
         assert!(!warn);
         assert!(!busy);
 
         about.update_status = "downloading".into();
         about.download_progress = Some(42);
         let (text, warn, busy) = update_status_summary(&about);
-        assert_eq!(text, "Downloading v3.5.0… 42%");
+        assert_eq!(text, "Downloading v3.6.0… 42%");
         assert!(!warn);
         assert!(busy);
 

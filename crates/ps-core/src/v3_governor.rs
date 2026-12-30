@@ -425,15 +425,15 @@ impl AdaptiveGovernor {
             }
             WorkloadKind::LocalAi => {
                 next_rung = match cfg.ai_mode {
-                    AiMode::Efficiency => 3,
+                    AiMode::Efficiency => 4,
                     AiMode::Max => 5,
-                    AiMode::Whisper => 1,
+                    AiMode::Whisper => 2,
                 };
-                phase = GovernorPhase::Idle;
+                phase = GovernorPhase::Cruising;
                 reason = if is_dry_run {
-                    format!("Would target R{next_rung} · Local AI ({:?}).", cfg.ai_mode)
+                    format!("Would target R{next_rung} · {} ({:?}).", workload.label, cfg.ai_mode)
                 } else {
-                    format!("Local AI ({:?}) at R{next_rung}.", cfg.ai_mode)
+                    format!("{} ({:?}) at R{next_rung}.", workload.label, cfg.ai_mode)
                 };
             }
             WorkloadKind::Game => {

@@ -1,4 +1,4 @@
-// Downshift v3.4 — Arke Design Tokens
+// Downshift v3.5 — Arke Design Tokens
 // Ported 1:1 from tokens.css (Dark | Light, Acrylic | Mica | Solid, 5 accents, 4 LED signals)
 
 export global ArkeTheme {
@@ -25,19 +25,21 @@ export global ArkeTheme {
     // Effective glass mode (respects reduced transparency)
     property <string> eff-glass: root.reduced-transparency ? "solid" : root.glass;
 
-    // Surface colors
-    out property <color> paper: root.dark ? #222223 : #faf9f7;
+    // Surface colors (real Win11 Acrylic/Mica translucency; opaque in Solid / reduced-transparency)
+    out property <color> paper:
+        root.eff-glass == "solid" ? (root.dark ? #222223 : #faf9f7) :
+                                    (root.dark ? rgba(34, 34, 35, 0.72) : rgba(250, 249, 247, 0.78));
     out property <color> frame-solid: root.dark ? #18181a : #efeff1;
 
     out property <color> frame:
         root.eff-glass == "solid" ? (root.dark ? #18181a : #efeff1) :
-        root.eff-glass == "mica"  ? (root.dark ? #222223d1 : #faf9f7d1) :
-                                    (root.dark ? #211f1ece : #f7eee5ce);
+        root.eff-glass == "mica"  ? (root.dark ? rgba(34, 34, 35, 0.55) : rgba(250, 249, 247, 0.56)) :
+                                    (root.dark ? rgba(28, 27, 26, 0.46) : rgba(247, 238, 229, 0.54));
 
     out property <color> overlay:
         root.eff-glass == "solid" ? (root.dark ? #222223 : #faf9f7) :
-        root.eff-glass == "mica"  ? (root.dark ? #222223e6 : #faf9f7e6) :
-                                    (root.dark ? #222223eb : #fbfaf8ee);
+        root.eff-glass == "mica"  ? (root.dark ? rgba(34, 34, 35, 0.70) : rgba(250, 249, 247, 0.72)) :
+                                    (root.dark ? rgba(34, 34, 35, 0.70) : rgba(250, 249, 247, 0.72));
 
     // Ink colors
     out property <color> ink: root.dark ? #efeeec : #252322;

@@ -39,6 +39,9 @@ fn default_hotkey_vk() -> u32 {
 fn default_wireless_receiver() -> String {
     "None selected".into()
 }
+fn default_update_remind_hours() -> u32 {
+    4
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -53,6 +56,8 @@ pub struct V3Config {
     pub auto_hide_fullscreen: bool,
     #[serde(default = "default_true")]
     pub living_presence: bool,
+    #[serde(default = "default_true")]
+    pub gear_shift_toast: bool,
     #[serde(default)]
     pub fullscreen_hotkey_enabled: bool,
     #[serde(default = "default_hotkey_chord")]
@@ -80,6 +85,10 @@ pub struct V3Config {
     #[serde(default = "default_true")]
     pub auto_check_updates: bool,
     #[serde(default)]
+    pub ignored_update_version: Option<String>,
+    #[serde(default = "default_update_remind_hours")]
+    pub update_remind_hours: u32,
+    #[serde(default)]
     pub nvenc_stream_bonus: bool,
     #[serde(default)]
     pub io_stability_pack: bool,
@@ -101,6 +110,7 @@ impl Default for V3Config {
             island_behavior: IslandBehavior::Hover,
             auto_hide_fullscreen: true,
             living_presence: true,
+            gear_shift_toast: true,
             fullscreen_hotkey_enabled: false,
             fullscreen_hotkey_chord: DEFAULT_HOTKEY_CHORD.into(),
             fullscreen_hotkey_modifiers: DEFAULT_HOTKEY_MODIFIERS,
@@ -114,6 +124,8 @@ impl Default for V3Config {
             idle_delay_secs: 120,
             p8_safe_idle: true,
             auto_check_updates: true,
+            ignored_update_version: None,
+            update_remind_hours: 4,
             nvenc_stream_bonus: false,
             io_stability_pack: false,
             wireless_receiver: "None selected".into(),
@@ -239,6 +251,9 @@ pub fn load_v3_config(path: &Path) -> (V3Config, Option<String>) {
     // Phases 1-3 strictly enforce observe-only defaults for invalid idle delays.
     if !matches!(cfg.idle_delay_secs, 0 | 60 | 120 | 300) {
         cfg.idle_delay_secs = 120;
+    }
+    if !matches!(cfg.update_remind_hours, 0 | 2 | 4 | 12 | 24) {
+        cfg.update_remind_hours = 4;
     }
 
     // Never allow config deserialization to turn dry_run off implicitly when schema is unknown.

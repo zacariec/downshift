@@ -1,4 +1,4 @@
-//! V3.4 UI contract matching `docs/V3-BUILD-PLAN.md §2` and `slint_bridge.rs`.
+//! V3.5 UI contract matching `docs/V3-BUILD-PLAN.md §2` and `slint_bridge.rs`.
 //! All JSON keys use `camelCase`.
 
 use ps_core::{
@@ -120,6 +120,7 @@ pub struct UiSettings {
     pub island_placement: IslandPlacement,
     pub auto_hide_fullscreen: bool,
     pub living_presence: bool,
+    pub gear_shift_toast: bool,
     pub fullscreen_hotkey_enabled: bool,
     pub fullscreen_hotkey_chord: String,
     pub fullscreen_hotkey_error: Option<String>,
@@ -135,6 +136,7 @@ pub struct UiSettings {
     pub nvenc_stream_bonus: bool,
     pub io_stability_pack: bool,
     pub wireless_receiver: String,
+    pub update_remind_hours: u32,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -152,6 +154,7 @@ pub struct UiAbout {
     pub error: Option<String>,
     pub last_checked: Option<String>,
     pub auto_check_updates: bool,
+    pub ignored_version: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -210,6 +213,9 @@ pub enum V3UiCommand {
     SetLivingPresence {
         enabled: bool,
     },
+    SetGearShiftToast {
+        enabled: bool,
+    },
     SetFullscreenHotkey {
         enabled: bool,
         modifiers: u32,
@@ -237,6 +243,12 @@ pub enum V3UiCommand {
     RelaunchElevated,
     CheckForUpdates,
     InstallUpdate,
+    IgnoreUpdate {
+        version: String,
+    },
+    SetUpdateRemindHours {
+        hours: u32,
+    },
     SetAutoCheckUpdates {
         enabled: bool,
     },
@@ -283,6 +295,7 @@ mod tests {
             r#"{"type":"setIslandBehavior","behavior":"hover"}"#,
             r#"{"type":"setIslandPlacement","placement":"bottomRight"}"#,
             r#"{"type":"setLivingPresence","enabled":true}"#,
+            r#"{"type":"setGearShiftToast","enabled":true}"#,
             r#"{"type":"setFullscreenHotkey","enabled":true,"modifiers":6,"vk":120,"label":"Ctrl + Shift + F9"}"#,
             r#"{"type":"clearFullscreenHotkey"}"#,
             r#"{"type":"setTheme","theme":"system"}"#,
@@ -294,6 +307,8 @@ mod tests {
             r#"{"type":"relaunchElevated"}"#,
             r#"{"type":"checkForUpdates"}"#,
             r#"{"type":"installUpdate"}"#,
+            r#"{"type":"ignoreUpdate","version":"3.6.0"}"#,
+            r#"{"type":"setUpdateRemindHours","hours":4}"#,
             r#"{"type":"setAutoCheckUpdates","enabled":true}"#,
             r#"{"type":"openExternalUrl","url":"https://github.com/zacariec/downshift"}"#,
             r#"{"type":"reportIssueWithLogs"}"#,
@@ -378,6 +393,7 @@ mod tests {
                 island_placement: IslandPlacement::BottomRight,
                 auto_hide_fullscreen: true,
                 living_presence: true,
+                gear_shift_toast: true,
                 fullscreen_hotkey_enabled: false,
                 fullscreen_hotkey_chord: "Ctrl + Shift + F9".into(),
                 fullscreen_hotkey_error: None,
@@ -393,9 +409,10 @@ mod tests {
                 nvenc_stream_bonus: false,
                 io_stability_pack: false,
                 wireless_receiver: "None selected".into(),
+                update_remind_hours: 4,
             },
             about: UiAbout {
-                version: "3.4.0".into(),
+                version: "3.5.0".into(),
                 build_sha: "local".into(),
                 repo: "zacariec/downshift".into(),
                 repo_url: "https://github.com/zacariec/downshift".into(),
@@ -407,6 +424,7 @@ mod tests {
                 error: None,
                 last_checked: None,
                 auto_check_updates: true,
+                ignored_version: None,
             },
             notice: None,
             requested_page: None,
@@ -425,7 +443,9 @@ mod tests {
         assert_eq!(v["settings"]["thermalPreset"], "balanced76");
         assert_eq!(v["settings"]["aiMode"], "efficiency");
         assert_eq!(v["capabilities"]["sameScreenPreviewStatus"], "Borderless only (verified paths)");
-        assert_eq!(v["about"]["version"], "3.4.0");
+        assert_eq!(v["about"]["version"], "3.5.0");
+        assert_eq!(v["settings"]["gearShiftToast"], true);
+        assert_eq!(v["settings"]["updateRemindHours"], 4);
         assert_eq!(v["rung"]["phase"], "calibrating");
         assert_eq!(v["rung"]["phaseLabel"], "Calibrating");
         assert_eq!(v["rung"]["targetFps"], 313.5);

@@ -9,6 +9,7 @@ use windows::Win32::System::Performance::{
 };
 
 const GPU_ENGINE_COUNTER_PATH: &str = r"\GPU Engine(*)\Utilization Percentage";
+const GPU_PROC_MEM_COUNTER_PATH: &str = r"\GPU Process Memory(*)\Dedicated Usage";
 const MAX_PDH_RETRIES: usize = 4;
 const ERROR_SUCCESS: u32 = 0;
 
@@ -26,7 +27,16 @@ impl GpuEngineType {
         let lower = raw.to_ascii_lowercase();
         if lower == "3d" {
             Self::Engine3D
-        } else if lower == "compute" || lower.starts_with("compute_") || lower == "cuda" {
+        } else if lower == "compute"
+            || lower.starts_with("compute_")
+            || lower == "cuda"
+            || lower == "high priority compute"
+            || lower == "highprioritycompute"
+            || lower == "hip"
+            || lower == "rocm"
+            || lower == "directml"
+            || lower == "npu"
+        {
             Self::Compute
         } else if lower == "videodecode" || lower.starts_with("videodecode") {
             Self::VideoDecode
@@ -132,6 +142,7 @@ pub struct PidEngineUtil {
 pub struct AdapterEngineMap {
     pub by_adapter: HashMap<(i32, u32), AdapterEngineUtil>,
     pub by_pid: HashMap<u32, PidEngineUtil>,
+    pub by_pid_vram_mb: HashMap<u32, u64>,
     pub quality: SignalQuality,
     pub degraded_reason: Option<String>,
     pub instance_count: usize,
@@ -199,6 +210,42 @@ impl AdapterEngineMap {
         }
         Some(self.by_pid.get(&pid).map_or(0.0, |p| p.util_compute_pct))
     }
+
+    pub fn pid_vram_mb(&self, pid: u32) -> Option<u64> {
+        if self.quality != SignalQuality::Fresh {
+            return None;
+        }
+        self.by_pid_vram_mb.get(&pid).copied()
+    }
+}
+
+/// Parse a Windows WDDM PDH GPU Process Memory instance name:
+/// `pid_<N>_luid_0x<hi>_0x<lo>_phys_<P>`
+pub fn parse_gpu_proc_mem_instance(instance: &str) -> Option<u32> {
+    let parts: Vec<&str> = instance.split('_').collect();
+    let mut i = 0;
+    while i + 1 < parts.len() {
+        if parts[i].eq_ignore_ascii_case("pid") {
+            return parts[i + 1].parse::<u32>().ok();
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Aggregate raw `(pid, dedicated_bytes)` samples into per-PID dedicated VRAM in MB.
+pub fn aggregate_vram_samples(samples: &[(u32, f64)]) -> HashMap<u32, u64> {
+    let mut bytes_by_pid: HashMap<u32, f64> = HashMap::new();
+    for &(pid, bytes) in samples {
+        if pid == 0 || !bytes.is_finite() || bytes < 0.0 {
+            continue;
+        }
+        *bytes_by_pid.entry(pid).or_insert(0.0) += bytes;
+    }
+    bytes_by_pid
+        .into_iter()
+        .map(|(pid, b)| (pid, (b / (1024.0 * 1024.0)).round() as u64))
+        .collect()
 }
 
 /// Pure aggregation helper so unit tests verify multi-adapter grouping and
@@ -277,6 +324,7 @@ pub fn aggregate_engine_samples(samples: &[(ParsedGpuEngineInstance, f64)]) -> A
     AdapterEngineMap {
         by_adapter,
         by_pid,
+        by_pid_vram_mb: HashMap::new(),
         quality: SignalQuality::Fresh,
         degraded_reason: None,
         instance_count: samples.len(),
@@ -293,7 +341,9 @@ fn to_wide(s: &str) -> Vec<u16> {
 pub struct PdhGpuSensor {
     query: PDH_HQUERY,
     counter: PDH_HCOUNTER,
+    mem_counter: Option<PDH_HCOUNTER>,
     buffer: Vec<u8>,
+    mem_buffer: Vec<u8>,
     seen_instances: HashSet<String>,
     collections: u64,
     degraded: bool,
@@ -326,10 +376,24 @@ impl PdhGpuSensor {
             ));
         }
 
+        // Optional universal per-PID dedicated VRAM counter (AMD/NVIDIA/Intel WDDM).
+        let mut mem_counter_raw = PDH_HCOUNTER::default();
+        let mem_path_w = to_wide(GPU_PROC_MEM_COUNTER_PATH);
+        let mem_add = unsafe {
+            PdhAddEnglishCounterW(query, PCWSTR(mem_path_w.as_ptr()), 0, &mut mem_counter_raw)
+        };
+        let mem_counter = if mem_add == ERROR_SUCCESS {
+            Some(mem_counter_raw)
+        } else {
+            None
+        };
+
         let mut sensor = Self {
             query,
             counter,
+            mem_counter,
             buffer: Vec::with_capacity(64 * 1024),
+            mem_buffer: Vec::with_capacity(32 * 1024),
             seen_instances: HashSet::new(),
             collections: 0,
             degraded: false,
@@ -344,7 +408,9 @@ impl PdhGpuSensor {
         Self {
             query: PDH_HQUERY::default(),
             counter: PDH_HCOUNTER::default(),
+            mem_counter: None,
             buffer: Vec::new(),
+            mem_buffer: Vec::new(),
             seen_instances: HashSet::new(),
             collections: 0,
             degraded: true,
@@ -449,7 +515,62 @@ impl PdhGpuSensor {
         }
         self.seen_instances = current_instances;
 
-        aggregate_engine_samples(&samples)
+        let mut map = aggregate_engine_samples(&samples);
+
+        if let Some(mem_c) = self.mem_counter {
+            let mut m_size = self.mem_buffer.len() as u32;
+            let mut m_count = 0u32;
+            let mut m_ok = false;
+            for attempt in 0..=MAX_PDH_RETRIES {
+                let ptr = if self.mem_buffer.is_empty() {
+                    None
+                } else {
+                    Some(self.mem_buffer.as_mut_ptr() as *mut PDH_FMT_COUNTERVALUE_ITEM_W)
+                };
+                let status = unsafe {
+                    PdhGetFormattedCounterArrayW(
+                        mem_c,
+                        PDH_FMT_DOUBLE,
+                        &mut m_size,
+                        &mut m_count,
+                        ptr,
+                    )
+                };
+                if status == ERROR_SUCCESS {
+                    m_ok = true;
+                    break;
+                }
+                if status == PDH_MORE_DATA && attempt < MAX_PDH_RETRIES {
+                    let needed = (m_size as usize).max(16 * 1024);
+                    self.mem_buffer.resize(needed + 4096, 0);
+                    m_size = self.mem_buffer.len() as u32;
+                    continue;
+                }
+                break;
+            }
+            if m_ok && m_count > 0 {
+                let mem_items = unsafe {
+                    std::slice::from_raw_parts(
+                        self.mem_buffer.as_ptr() as *const PDH_FMT_COUNTERVALUE_ITEM_W,
+                        m_count as usize,
+                    )
+                };
+                let mut vram_samples = Vec::with_capacity(mem_items.len());
+                for item in mem_items {
+                    if item.FmtValue.CStatus > 1 {
+                        continue;
+                    }
+                    let name = unsafe { item.szName.to_string().unwrap_or_default() };
+                    if let Some(pid) = parse_gpu_proc_mem_instance(&name) {
+                        let val = unsafe { item.FmtValue.Anonymous.doubleValue };
+                        vram_samples.push((pid, val));
+                    }
+                }
+                map.by_pid_vram_mb = aggregate_vram_samples(&vram_samples);
+            }
+        }
+
+        map
     }
 }
 

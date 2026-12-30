@@ -127,6 +127,10 @@ impl WindowsHardware {
     pub fn user_idle_secs(&self) -> Option<u64> {
         cpu_proc::user_idle_secs()
     }
+
+    pub fn scan_background_ai_processes(&self) -> Vec<(u32, String)> {
+        cpu_proc::scan_background_ai_processes()
+    }
 }
 
 impl HardwareBackend for WindowsHardware {

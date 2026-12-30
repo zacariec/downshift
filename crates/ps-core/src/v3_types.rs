@@ -598,6 +598,20 @@ pub struct Observation {
     pub video_decode_pct: Option<f64>,
     pub video_encode_pct: Option<f64>,
     pub fg_vram_mb: Option<u64>,
+    #[serde(default)]
+    pub nvml_compute_procs: Option<u32>,
+    #[serde(default)]
+    pub nvml_compute_vram_mb: Option<u64>,
+    #[serde(default)]
+    pub gpu_mem_util_pct: Option<f64>,
+    #[serde(default)]
+    pub bg_ai_process: Option<String>,
+    #[serde(default)]
+    pub bg_ai_vram_mb: Option<u64>,
+    #[serde(default)]
+    pub bg_ai_compute_pct: Option<f64>,
+    #[serde(default)]
+    pub bg_ai_3d_pct: Option<f64>,
     pub pdh_quality: SignalQuality,
     pub fps_p50: Option<f64>,
     pub fps_low_p99: Option<f64>,
@@ -635,6 +649,13 @@ impl Default for Observation {
             video_decode_pct: None,
             video_encode_pct: None,
             fg_vram_mb: None,
+            nvml_compute_procs: None,
+            nvml_compute_vram_mb: None,
+            gpu_mem_util_pct: None,
+            bg_ai_process: None,
+            bg_ai_vram_mb: None,
+            bg_ai_compute_pct: None,
+            bg_ai_3d_pct: None,
             pdh_quality: SignalQuality::Unavailable,
             fps_p50: None,
             fps_low_p99: None,
